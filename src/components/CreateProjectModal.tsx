@@ -1,3 +1,4 @@
+import { FolderPicker, listDirs, type Listing } from './FolderPicker';
 import React, { useState } from 'react';
 import type { ProjectInfo } from '../types/studio';
 import { createCommand, scaffold, TEMPLATES, TemplateId } from '../services/scaffold';
@@ -15,6 +16,8 @@ export const CreateProjectModal: React.FC<{
   const [handle, setHandle] = useState<FileSystemDirectoryHandle | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [listing, setListing] = useState<Listing | null>(null);
+  const browse = () => listDirs(parent).then(setListing, () => setMessage('Elegir carpeta necesita npm run dev. Escribe la ruta.'));
   const validName = /^[a-z0-9][a-z0-9._-]*$/.test(name);
   const field = 'w-full mt-1 bg-studio-bg border border-studio-border rounded px-2 py-1.5';
 
@@ -48,6 +51,9 @@ export const CreateProjectModal: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      {listing && (
+        <FolderPicker initial={listing} onClose={() => setListing(null)} onPick={(p) => { setParent(p); setListing(null); }} />
+      )}
       <form role="dialog" aria-modal="true" aria-label="Crear proyecto" onSubmit={(e) => { e.preventDefault(); create(); }}
         className="w-full max-w-md rounded-xl bg-studio-panel border border-studio-border p-5 text-sm text-slate-200 space-y-3">
         <h2 className="font-semibold">Crear proyecto</h2>
@@ -70,7 +76,7 @@ export const CreateProjectModal: React.FC<{
           </p>
         )}
         <div className="flex gap-3 text-xs underline">
-          {supportsBrowserDirectoryPicker() && <button type="button" onClick={pick}>Elegir carpeta…</button>}
+          {CAN_SAVE && <button type="button" onClick={supportsBrowserDirectoryPicker() ? pick : browse}>Elegir carpeta…</button>}
           {handle && <button type="button" onClick={() => setHandle(null)}>Escribir ruta</button>}
         </div>
         <p className="text-xs text-slate-400">Después ejecuta <code>npm install</code> y <code>npm run dev</code>. Para la plantilla oficial completa: <code className="select-all">{createCommand(template, name)}</code></p>

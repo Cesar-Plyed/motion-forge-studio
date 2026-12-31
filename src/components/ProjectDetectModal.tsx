@@ -1,3 +1,4 @@
+import { FolderPicker, listDirs, type Listing } from './FolderPicker';
 import React, { useRef, useState } from 'react';
 import { X, FolderOpen, Cpu, Check, FolderSearch, Globe } from 'lucide-react';
 import type { FrameworkId, ProjectInfo, UiLibraryId } from '../types/studio';
@@ -30,6 +31,7 @@ export const ProjectDetectModal: React.FC<ProjectDetectModalProps> = ({
   const [chosenFw, setChosenFw] = useState<FrameworkId>('react');
   const [chosenUi, setChosenUi] = useState<UiLibraryId>('tailwind');
   const fallbackInputRef = useRef<HTMLInputElement>(null);
+  const [listing, setListing] = useState<Listing | null>(null);
 
   if (!open) return null;
 
@@ -89,7 +91,22 @@ export const ProjectDetectModal: React.FC<ProjectDetectModalProps> = ({
         setLoading(false);
       }
     } else {
-      fallbackInputRef.current?.click();
+      // Con npm run dev se elige la ruta real y así se puede guardar; si no, se suben los archivos.
+      listDirs().then(setListing, () => fallbackInputRef.current?.click());
+    }
+  };
+
+  const pickPath = async (path: string) => {
+    setListing(null);
+    setDirPath(path);
+    setError(null);
+    setLoading(true);
+    try {
+      applyDetectedInfo(await detectLocalProject(path));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo leer la carpeta.');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -114,6 +131,7 @@ export const ProjectDetectModal: React.FC<ProjectDetectModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      {listing && <FolderPicker initial={listing} onClose={() => setListing(null)} onPick={pickPath} />}
       <div className="w-full max-w-xl bg-studio-panel border border-studio-border rounded-2xl shadow-2xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-studio-border flex items-center justify-between">
           <div className="flex items-center gap-2">

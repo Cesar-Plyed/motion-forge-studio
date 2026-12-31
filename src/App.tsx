@@ -151,7 +151,7 @@ export default function App() {
       if (activeFilePath) {
         const res = await writeLocalFile(activeFilePath, draftCode);
         if ('downloaded' in res) {
-          alert('Tu navegador no permite guardar en tu carpeta, así que se descargó el archivo. Para guardar directo usa Chrome o Edge y abre la carpeta, o usa la app de escritorio.');
+          alert('Este proyecto se subió como copia, así que el archivo se descargó. Para guardar directo, vuelve a importarlo con «Explorar» ejecutando npm run dev.');
           setSaveFeedback('Archivo descargado');
         } else setSaveFeedback('Guardado en disco');
       } else {

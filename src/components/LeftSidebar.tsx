@@ -193,6 +193,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             draggable
             onDragStart={(e) => {
               e.stopPropagation();
+              e.dataTransfer.setData('text/plain', node.id); // Firefox no inicia el arrastre sin datos
               setDraggedId(node.id);
             }}
             onDragOver={(e) => e.preventDefault()}

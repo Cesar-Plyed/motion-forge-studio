@@ -1,6 +1,9 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { detectProject, readLocalFile, writeLocalFile } from './scripts/fsEngine.mjs';
 
 const host = process.env.TAURI_DEV_HOST;
@@ -47,10 +50,22 @@ function localFsAndMcpPlugin(): Plugin {
           return next();
         }
 
+        // Otra página web abierta en el navegador no puede usar estos endpoints.
+        const origin = req.headers.origin;
+        if (origin && origin.replace(/^\w+:\/\//, '') !== req.headers.host) {
+          return sendJson(res, 403, { error: 'Origen no permitido' });
+        }
+
         try {
           // Local FS endpoints
           if (req.url.startsWith('/api/fs/')) {
             const body = await readJsonBody(req);
+            if (req.url === '/api/fs/dirs' && req.method === 'POST') {
+              const at = path.resolve(String(body.dirPath || os.homedir()));
+              const entries = await fs.readdir(at, { withFileTypes: true });
+              const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules');
+              return sendJson(res, 200, { path: at, parent: path.dirname(at), dirs: dirs.map((e) => e.name).sort() });
+            }
             if (req.url === '/api/fs/detect' && req.method === 'POST') {
               const dirPath = String(body.dirPath ?? '');
               if (!dirPath) return sendJson(res, 400, { error: 'Falta dirPath' });

@@ -9,6 +9,11 @@ describe('layout y atajos', () => {
       expect(withSlot(code)).toContain('data-mf-slot');
     expect(withSlot('<main>hola</main>')).toBeNull();
   });
+  it('no confunde la firma del componente con el hueco', () => {
+    const out = withSlot('export default function Layout({ children }) {\n  return (<div>\n    <header />\n    {children}\n  </div>);\n}');
+    expect(out).toContain('function Layout({ children })');
+    expect(out).toContain('<header />\n    <div data-mf-slot');
+  });
   it('reconoce un atajo', () => {
     expect(matches(new KeyboardEvent('keydown', { code: 'KeyL', key: 'l', altKey: true }), 'toggleLayout')).toBe(true);
   });

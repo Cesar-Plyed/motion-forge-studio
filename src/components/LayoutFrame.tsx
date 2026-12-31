@@ -16,7 +16,8 @@ export const LayoutContext = createContext<{
   project: null, activeFilePath: null,
 });
 
-const SLOT = /<slot\b[^>]*\/>|<slot\b[^>]*>[\s\S]*?<\/slot>|\{\s*(?:props\.)?children\s*\}|<(Outlet|router-outlet|router-view|RouterView|NuxtPage)\b[^>]*?(?:\/>|>\s*<\/\1>)/;
+// {children} solo cuenta dentro del JSX, no en la firma de la función ni en una asignación.
+const SLOT = /<slot\b[^>]*\/>|<slot\b[^>]*>[\s\S]*?<\/slot>|(?<![(,=:?]\s*|\b(?:const|let|var)\s+)\{\s*(?:props\.)?children\s*\}|<(Outlet|router-outlet|router-view|RouterView|NuxtPage)\b[^>]*?(?:\/>|>\s*<\/\1>)/;
 export const withSlot = (code: string) => (SLOT.test(code) ? code.replace(SLOT, '<div data-mf-slot="1"></div>') : null);
 const HIDDEN = ['head', 'meta', 'title', 'link', 'script', 'style'];
 const VOID = ['img', 'input', 'br', 'hr', 'source', 'wbr', 'area', 'col', 'embed', 'track'];
@@ -104,7 +105,9 @@ export const LayoutFrame: React.FC<{ framework: FrameworkId; selected?: CanvasNo
   const usable = layouts.filter((l) => !activeFilePath?.endsWith(l.path));
   const layout = usable.find((l) => l.path === chosen) ?? usable[0];
   const parsed = useMemo(() => (layout ? parseCodeToNodes(layout.code, framework).nodes : null), [layout?.code, framework]);
-  const nodes = hidden ? null : parsed;
+  // Si el layout no conserva el hueco, se muestra la vista sola: nunca debe desaparecer.
+  const hasSlot = (list: CanvasNode[]): boolean => list.some((n) => !!n.attrs['data-mf-slot'] || hasSlot(n.children));
+  const nodes = !hidden && parsed && hasSlot(parsed) ? parsed : null;
   const btn = 'px-2 py-1 rounded border border-studio-border bg-studio-panel text-slate-200';
 
   return (
