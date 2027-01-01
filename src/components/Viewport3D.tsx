@@ -1,3 +1,4 @@
+import { Panel } from './Panel';
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -20,8 +21,11 @@ import type {
   RigKeyframeValues,
   RigTrack,
 } from '../types/studio';
+import { loadModel, modelPath } from '../services/models';
+import { DEFAULT_RIG_VALUES, evaluateRigTrackAtTime } from '../engine/rig';
 
 interface Viewport3DProps {
+  onAddToProject?: () => void;
   currentTime: number;
   duration: number;
   modelInfo: ImportedModel3D | null;
@@ -36,45 +40,6 @@ interface Viewport3DProps {
   ) => void;
   onReplaceRigTracks: (tracks: RigTrack[]) => void;
   onChangeDuration: (dur: number) => void;
-}
-
-const DEFAULT_RIG_VALUES: RigKeyframeValues = {
-  posX: 0,
-  posY: 0,
-  posZ: 0,
-  rotX: 0,
-  rotY: 0,
-  rotZ: 0,
-  scale: 1,
-};
-
-function evaluateRigTrackAtTime(track: RigTrack, time: number): RigKeyframeValues {
-  const sorted = [...track.keyframes].sort((a, b) => a.time - b.time);
-  if (sorted.length === 0) return { ...DEFAULT_RIG_VALUES };
-  if (time <= sorted[0].time) return { ...sorted[0].values };
-  if (time >= sorted[sorted.length - 1].time) return { ...sorted[sorted.length - 1].values };
-
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const k1 = sorted[i];
-    const k2 = sorted[i + 1];
-    if (time >= k1.time && time <= k2.time) {
-      const span = Math.max(0.0001, k2.time - k1.time);
-      const t = (time - k1.time) / span;
-      // Smoothstep easing for organic rig motion
-      const p = t * t * (3 - 2 * t);
-      const lerp = (a: number, b: number) => Number((a + (b - a) * p).toFixed(3));
-      return {
-        posX: lerp(k1.values.posX, k2.values.posX),
-        posY: lerp(k1.values.posY, k2.values.posY),
-        posZ: lerp(k1.values.posZ, k2.values.posZ),
-        rotX: lerp(k1.values.rotX, k2.values.rotX),
-        rotY: lerp(k1.values.rotY, k2.values.rotY),
-        rotZ: lerp(k1.values.rotZ, k2.values.rotZ),
-        scale: lerp(k1.values.scale, k2.values.scale),
-      };
-    }
-  }
-  return { ...DEFAULT_RIG_VALUES };
 }
 
 function buildDemoRiggedCharacter(): THREE.Group {
@@ -146,6 +111,7 @@ function buildDemoRiggedCharacter(): THREE.Group {
 
 export const Viewport3D: React.FC<Viewport3DProps> = ({
   currentTime,
+  onAddToProject,
   duration,
   modelInfo,
   rigTracks,
@@ -168,6 +134,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const [selectedTarget, setSelectedTarget] = useState<string>('__root__');
   const [showSkeleton, setShowSkeleton] = useState<boolean>(true);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  // Cambia cada vez que entra un objeto a la escena, para reaplicar los keyframes.
+  const [sceneVersion, setSceneVersion] = useState(0);
 
   // Initialize Three.js Scene + Renderer + OrbitControls
   useEffect(() => {
@@ -233,6 +201,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       ro.disconnect();
       controls.dispose();
       renderer.dispose();
+      sceneRef.current = null;
+      activeObjectRef.current = null;
+      skeletonHelperRef.current = null;
       if (renderer.domElement.parentNode === el) {
         el.removeChild(renderer.domElement);
       }
@@ -241,7 +212,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
   const mountObjectIntoScene = (
     obj: THREE.Object3D,
-    meta: Omit<ImportedModel3D, 'bones'>
+    meta: Omit<ImportedModel3D, 'bones'>,
+    restoring = false
   ) => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -316,10 +288,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
 
     setSelectedTarget('__root__');
-    onModelLoaded({
-      ...meta,
-      bones: boneList,
-    });
+    setSceneVersion((v) => v + 1);
+    // Al restaurar no se avisa: evitaría duplicar la capa del modelo en el lienzo.
+    if (!restoring) onModelLoaded({ ...meta, bones: boneList });
     setStatusMsg(
       boneList.length > 0
         ? `Modelo "${meta.name}" cargado con Rig (${boneList.length} huesos detectados)`
@@ -327,16 +298,38 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     );
   };
 
-  // Load Demo Rigged Character on first open if nothing is loaded yet
+  // Al montar: restaura el modelo de esta pestaña, o carga el personaje demo.
   useEffect(() => {
-    if (!modelInfo && sceneRef.current) {
-      const demo = buildDemoRiggedCharacter();
-      mountObjectIntoScene(demo, {
-        name: 'Personaje Rig Demo',
-        format: 'demo-rig',
-        embeddedClips: [],
-      });
+    if (!modelInfo || modelInfo.format === 'demo-rig') {
+      mountObjectIntoScene(
+        buildDemoRiggedCharacter(),
+        { name: 'Personaje Rig Demo', format: 'demo-rig', embeddedClips: [] },
+        !!modelInfo
+      );
+      return;
     }
+
+    let alive = true;
+    const { name, format, url, embeddedClips } = modelInfo;
+    const load = async (src: string): Promise<THREE.Object3D> => {
+      if (format === 'fbx') return new FBXLoader().loadAsync(src);
+      if (format === 'obj') return new OBJLoader().loadAsync(src);
+      return (await new GLTFLoader().loadAsync(src)).scene;
+    };
+    const fromCopy = () => loadModel(modelPath(name)).then(load);
+
+    setStatusMsg(`Restaurando "${name}"…`);
+    (url ? load(url).catch(fromCopy) : fromCopy())
+      .then((obj) => {
+        // Si mientras tanto se importó otro modelo, ese manda.
+        if (!alive || activeObjectRef.current) return;
+        mountObjectIntoScene(obj, { name, format, url, embeddedClips }, true);
+      })
+      .catch(() => {
+        if (alive) setStatusMsg(`No se pudo recuperar "${name}". Vuelve a importarlo.`);
+      });
+
+    return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -403,7 +396,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }
       }
     }
-  }, [currentTime, rigTracks]);
+  }, [currentTime, rigTracks, sceneVersion]);
 
   const handleImportFile = async (file: File) => {
     const lower = file.name.toLowerCase();
@@ -615,6 +608,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               <span>Huesos</span>
             </button>
 
+            {onAddToProject && (
+              <button onClick={onAddToProject} className="px-2 py-1 rounded border border-emerald-500/40 bg-emerald-600/25 text-emerald-200">
+                Agregar a mi página
+              </button>
+            )}
+
             <input
               ref={fileInputRef}
               type="file"
@@ -644,7 +643,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       </div>
 
       {/* Right Rig & Bone Animator Panel */}
-      <div className="w-72 bg-studio-panel border-l border-studio-border p-3 overflow-y-auto space-y-4 text-xs shrink-0">
+      <Panel id="rig" title="Rig 3D" side="right" size={288}>
+      <div className="flex-1 min-h-0 bg-studio-panel p-3 overflow-y-auto space-y-4 text-xs">
         <div className="flex items-center justify-between">
           <div className="font-bold text-white flex items-center gap-1.5">
             <Bone className="w-4 h-4 text-cyan-400" />
@@ -746,6 +746,24 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             </div>
           ))}
 
+          {activeRigTrack && (
+            <ul aria-label="Keyframes 3D" className="space-y-1">
+              {activeRigTrack.keyframes.map((k) => (
+                <li key={k.id} className="flex items-center justify-between rounded border border-studio-border px-2 py-0.5 text-[11px]">
+                  <span className="font-mono text-slate-200">{k.time.toFixed(2)}s</span>
+                  <button
+                    className="text-slate-500 hover:text-rose-400"
+                    onClick={() => onReplaceRigTracks(rigTracks
+                      .map((t) => (t === activeRigTrack ? { ...t, keyframes: t.keyframes.filter((x) => x.id !== k.id) } : t))
+                      .filter((t) => t.keyframes.length))}
+                  >
+                    Borrar
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
           <button
             onClick={() =>
               onUpsertRigKeyframe(
@@ -773,6 +791,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           </p>
         </div>
       </div>
+      </Panel>
     </div>
   );
 };

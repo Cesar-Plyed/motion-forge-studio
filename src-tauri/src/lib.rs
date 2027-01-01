@@ -237,6 +237,15 @@ async fn read_local_file(file_path: String) -> Result<ReadFileResult, String> {
 }
 
 #[tauri::command]
+async fn write_local_bytes(file_path: String, bytes: Vec<u8>) -> Result<(), String> {
+    let path = PathBuf::from(&file_path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn write_local_file(file_path: String, content: String) -> Result<WriteFileResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = PathBuf::from(&file_path);
@@ -310,7 +319,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             detect_project,
             read_local_file,
-            write_local_file
+            write_local_file,
+            write_local_bytes
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar MotionForge Studio (Tauri)");

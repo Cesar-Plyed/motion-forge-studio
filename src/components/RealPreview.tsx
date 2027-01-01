@@ -1,5 +1,8 @@
 import { CAN_SAVE } from '../services/env';
-import React, { useState } from 'react';
+import React, { createContext, useState } from 'react';
+
+/** Hueco en la barra de Editar / Vista real donde el lienzo coloca su menú. */
+export const ToolbarSlot = createContext<HTMLElement | null>(null);
 
 const KEY = 'mf-preview-url';
 const initialUrl = () => {
@@ -13,7 +16,7 @@ export const RealPreview: React.FC<{ version: string; children: React.ReactNode 
   const [src, setSrc] = useState('');
   const [state, setState] = useState<'idle' | 'checking' | 'ok' | 'down' | 'invalid'>('idle');
   const [reload, setReload] = useState(0);
-  if (!CAN_SAVE) return <>{children}</>;
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
 
   const open = async () => {
     const target = url.trim();
@@ -36,7 +39,7 @@ export const RealPreview: React.FC<{ version: string; children: React.ReactNode 
     <div className="flex-1 min-w-0 min-h-0 flex flex-col">
       <div className="flex items-center gap-2 p-1 border-b border-studio-border bg-studio-panel">
         <button className={tab(!real)} aria-pressed={!real} onClick={() => setReal(false)}>Editar</button>
-        <button className={tab(real)} aria-pressed={real} onClick={() => { setReal(true); if (!src) open(); }}>Vista real</button>
+        {CAN_SAVE && <button className={tab(real)} aria-pressed={real} onClick={() => { setReal(true); if (!src) open(); }}>Vista real</button>}
         {real && (
           <>
             <input
@@ -49,9 +52,12 @@ export const RealPreview: React.FC<{ version: string; children: React.ReactNode 
             <button className={tab(false)} onClick={open}>Cargar</button>
           </>
         )}
+        <div ref={setSlot} className={`flex items-center gap-2 ${real ? '' : 'ml-auto'}`} />
       </div>
       {!real ? (
-        <div className="flex-1 min-h-0 flex flex-col">{children}</div>
+        <ToolbarSlot.Provider value={slot}>
+          <div className="flex-1 min-h-0 flex flex-col">{children}</div>
+        </ToolbarSlot.Provider>
       ) : state === 'ok' ? (
         <iframe key={`${reload}-${version}`} src={src} title="Vista real de tu aplicación" className="flex-1 w-full bg-white" />
       ) : (

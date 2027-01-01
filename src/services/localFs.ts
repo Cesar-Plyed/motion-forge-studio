@@ -152,6 +152,14 @@ export async function reconnectBrowserProject(
   }
 }
 
+export async function browserDirectory(rootKey: string): Promise<any> {
+  const handle: any = await readDirHandle(rootKey);
+  return handle?.getDirectoryHandle ? handle : null;
+}
+export function registerHandle(rootKey: string, relPath: string, handle: FileSystemFileHandle) {
+  browserProjects.get(rootKey)?.fileHandles.set(relPath, handle);
+}
+
 async function restoreBrowserProject(rootKey: string): Promise<BrowserProjectEntry | null> {
   // Firefox no entrega handles: se recupera la copia de los archivos guardada en IndexedDB.
   const files: unknown = await readDirHandle(`files:${rootKey}`);

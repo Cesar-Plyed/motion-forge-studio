@@ -55,6 +55,9 @@ export interface KeyframeValues {
   scale: number;
   rotate: number;
   opacity: number;
+  /** Color de texto e iconos (currentColor). */
+  color?: string;
+  background?: string;
 }
 
 export interface Keyframe {

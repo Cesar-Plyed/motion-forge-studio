@@ -1,8 +1,16 @@
 import React, { useRef, useState } from 'react';
 import { Play, Pause, Square, Repeat, Plus, Trash2 } from 'lucide-react';
 import type { AnimationTrack, CanvasNode } from '../types/studio';
+import type { ScrollEffect } from '../engine/scrollApply';
+import { findNodeById } from '../engine/domParser';
 
 interface TimelinePanelProps {
+  mode3d?: boolean;
+  nodes: CanvasNode[];
+  effects: ScrollEffect[];
+  onTrackSpeed: (nodeId: string, factor: number) => void;
+  onEffectSpeed: (nodeId: string, speed: number) => void;
+  onRemoveEffect: (nodeId: string) => void;
   tracks: AnimationTrack[];
   selectedNode: CanvasNode | null;
   selectedKeyframeId: string | null;
@@ -26,6 +34,11 @@ interface TimelinePanelProps {
 
 export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   tracks,
+  nodes,
+  effects,
+  onTrackSpeed,
+  onEffectSpeed,
+  onRemoveEffect,
   selectedNode,
   selectedKeyframeId,
   currentTime,
@@ -44,6 +57,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onSelectKeyframe,
   onMoveKeyframe,
   onDeleteKeyframe,
+  mode3d,
 }) => {
   const rulerRef = useRef<HTMLDivElement>(null);
 
@@ -54,7 +68,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return Number((ratio * duration).toFixed(2));
   };
 
-  const [menu, setMenu] = useState<{ x: number; y: number; t: number; id?: string } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; t: number; id?: string; kf?: string } | null>(null);
 
   const extendAt = (x: number, id?: string) => {
     const r = rulerRef.current!.getBoundingClientRect();
@@ -97,13 +111,33 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     window.addEventListener('mouseup', onUp);
   };
 
+  // La selección manda: se ve su animación y la de sus hijos; sin selección, todas.
+  const current = selectedNode ? findNodeById(nodes, selectedNode.id) : null;
+  const walk = (list: CanvasNode[], depth: number): { node: CanvasNode; depth: number }[] =>
+    list.flatMap((node) => [{ node, depth }, ...walk(node.children, depth + 1)]);
+  const scope = walk(current ? [current] : nodes, 0);
+  const rows = scope.flatMap(({ node, depth }) => {
+    const track = tracks.find((t) => t.nodeId === node.id);
+    const effect = effects.find((e) => e.nodeId === node.id);
+    return [
+      ...(track ? [{ key: node.id, depth, track, effect: undefined }] : []),
+      ...(effect ? [{ key: `scroll:${node.id}`, depth, track: undefined, effect }] : []),
+    ];
+  });
+  for (const track of tracks) {
+    if (track.nodeId.startsWith('rig:')) rows.push({ key: track.nodeId, depth: 0, track, effect: undefined });
+  }
+  const picked = rows.find((r) => r.track?.keyframes.some((k) => k.id === selectedKeyframeId))?.track;
+  const speeds = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+  const select = 'w-14 bg-studio-bg border border-studio-border rounded text-[10px] text-slate-300';
+
   const playheadPct = Math.min(100, Math.max(0, (currentTime / duration) * 100));
   const ticks = Array.from({ length: Math.ceil(duration * 2) + 1 }, (_, i) => i * 0.5).filter(
     (t) => t <= duration
   );
 
   return (
-    <section className="h-56 bg-studio-panel border-t border-studio-border flex flex-col shrink-0 select-none">
+    <section className="h-full w-full bg-studio-panel border-t border-studio-border flex flex-col select-none">
       <div className="h-10 px-3 border-b border-studio-border flex items-center justify-between bg-studio-elevated/40">
         <div className="flex items-center gap-2">
           <button
@@ -152,27 +186,35 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           </label>
         </div>
 
+        {mode3d && <span className="ml-3 text-[11px] font-semibold text-cyan-300">Animación 3D</span>}
+        <button
+          onClick={() => picked && selectedKeyframeId && onDeleteKeyframe(picked.nodeId, selectedKeyframeId)}
+          disabled={!picked}
+          className="ml-auto mr-2 px-2.5 py-1 rounded-md text-xs border border-rose-500/40 text-rose-200 disabled:opacity-40 flex items-center gap-1.5"
+        >
+          <Trash2 className="w-3 h-3" /> Borrar keyframe
+        </button>
         <button
           onClick={() => onAddKeyframe(currentTime)}
-          disabled={!selectedNode}
-          className="ml-auto mr-2 px-2.5 py-1 rounded-md text-xs border border-studio-border text-slate-200 disabled:opacity-40"
+          disabled={!selectedNode && !mode3d}
+          className="mr-2 px-2.5 py-1 rounded-md text-xs border border-studio-border text-slate-200 disabled:opacity-40"
         >
           + Keyframe
         </button>
-        <button
+        {!mode3d && <button
           onClick={onAddTrackForSelected}
           disabled={!selectedNode}
           className="px-2.5 py-1 rounded-md text-xs bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 text-amber-200 border border-amber-500/40 flex items-center gap-1.5 transition"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>{selectedNode ? `Animar <${selectedNode.tag}>` : 'Selecciona un elemento'}</span>
-        </button>
+        </button>}
       </div>
 
       <div className="flex-1 flex flex-col overflow-hidden">
         <div className="flex border-b border-studio-border h-7 shrink-0 bg-studio-bg">
           <div className="w-56 px-3 flex items-center text-[10px] uppercase tracking-wider text-slate-500 border-r border-studio-border shrink-0">
-            Capas Animadas ({tracks.length})
+            {mode3d ? 'Objeto y huesos 3D' : current ? `<${current.tag}> y sus hijos` : 'Capas animadas'} ({rows.length})
           </div>
           <div
             ref={rulerRef}
@@ -216,23 +258,47 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto relative">
-          {tracks.length === 0 ? (
+          {rows.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-slate-500">
-              No hay pistas de animación. Selecciona un elemento y haz clic en "Animar".
+              {mode3d ? 'Sin animación 3D. Usa «+ Keyframe» o el panel de la derecha.' : current ? `<${current.tag}> y sus hijos no tienen animación. Haz clic en "Animar".` : 'No hay pistas de animación. Selecciona un elemento y haz clic en "Animar".'}
             </div>
           ) : (
-            tracks.map((track) => (
+            rows.map(({ key, depth, track, effect }) => !track ? (
+              <div key={key} className="flex h-10 border-b border-studio-border/60">
+                <div className="w-56 pr-3 flex items-center justify-between gap-1 border-r border-studio-border shrink-0 text-xs" style={{ paddingLeft: 12 + depth * 12 }}>
+                  <span className="truncate text-emerald-300">Scroll &lt;{findNodeById(nodes, effect!.nodeId)?.tag}&gt;</span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <select aria-label="Velocidad del scroll" className={select} value={effect!.speed} onChange={(e) => onEffectSpeed(effect!.nodeId, Number(e.target.value))}>
+                      {speeds.map((v) => <option key={v} value={v}>{v}×</option>)}
+                    </select>
+                    <button onClick={() => onRemoveEffect(effect!.nodeId)} className="p-1 text-slate-500 hover:text-rose-400" title="Quitar efecto scroll">
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </span>
+                </div>
+                <div className="flex-1 flex items-center px-3 text-[10px] text-slate-500">
+                  Avanza con el scroll de la página · {effect!.area === 'parent' ? 'dentro de su padre' : 'por toda la ventana'}
+                </div>
+              </div>
+            ) : (
               <div
-                key={track.nodeId}
+                key={key}
                 className="flex h-10 border-b border-studio-border/60 hover:bg-studio-elevated/30"
               >
-                <div className="w-56 px-3 flex items-center justify-between border-r border-studio-border shrink-0 text-xs">
+                <div className="w-56 pr-3 flex items-center justify-between gap-1 border-r border-studio-border shrink-0 text-xs" style={{ paddingLeft: 12 + depth * 12 }}>
                   <div className="truncate text-slate-200" title={track.label}>
                     {track.label}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {track.delay > 0 && (
                       <span className="text-[9px] font-mono text-slate-400">+{track.delay}s</span>
+                    )}
+                    {!track.nodeId.startsWith('rig:') && (
+                      <select aria-label={`Velocidad de ${track.label}`} title="Cambiar velocidad" className={select} value=""
+                        onChange={(e) => onTrackSpeed(track.nodeId, Number(e.target.value))}>
+                        <option value="" hidden>{Math.max(0, ...track.keyframes.map((k) => k.time)).toFixed(1)}s</option>
+                        {speeds.filter((v) => v !== 1).map((v) => <option key={v} value={v}>{v}× velocidad</option>)}
+                      </select>
                     )}
                     <button
                       onClick={() => onRemoveTrack(track.nodeId)}
@@ -274,7 +340,16 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                       <button
                         key={kf.id}
                         style={{ left: `${leftPct}%` }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onSelectKeyframe(track.nodeId, kf.id, kf.time);
+                          setMenu({ x: e.clientX, y: e.clientY, t: kf.time, id: track.nodeId, kf: kf.id });
+                        }}
                         onMouseDown={(e) => {
+                          if (e.button !== 0) return e.stopPropagation();
+                          // Safari no enfoca botones al hacer clic: sin foco, Supr borraría el elemento.
+                          e.currentTarget.focus();
                           onSelectKeyframe(track.nodeId, kf.id, kf.time);
                           handleKeyframeDrag(e, track.nodeId, kf.id);
                         }}
@@ -310,6 +385,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       {menu && (
         <div className="fixed inset-0 z-50" onClick={() => setMenu(null)} onKeyDown={(e) => e.key === 'Escape' && setMenu(null)}>
           <div role="menu" style={{ left: menu.x, bottom: window.innerHeight - menu.y }} className="absolute flex flex-col p-1 rounded-md bg-studio-elevated border border-studio-border text-xs text-slate-200">
+            {menu.kf && (
+              <button role="menuitem" className="px-3 py-1.5 text-left text-rose-300 hover:bg-rose-600 hover:text-white" onClick={() => onDeleteKeyframe(menu.id!, menu.kf!)}>Borrar keyframe en {menu.t}s</button>
+            )}
             <button autoFocus role="menuitem" className="px-3 py-1.5 text-left hover:bg-indigo-600" onClick={() => onAddKeyframe(menu.t, menu.id)}>Agregar keyframe en {menu.t}s</button>
             <button role="menuitem" className="px-3 py-1.5 text-left hover:bg-indigo-600" onClick={() => onExtend(menu.t, menu.id)}>Extender animación hasta {menu.t}s</button>
           </div>

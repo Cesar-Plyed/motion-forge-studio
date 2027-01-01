@@ -5,6 +5,11 @@ import type {
   RigTrack,
 } from '../types/studio';
 import { trackToCss } from './componentExporter';
+
+const colorProps = (v: { color?: string; background?: string }) =>
+  `${v.color ? `, color: '${v.color}'` : ''}${v.background ? `, backgroundColor: '${v.background}'` : ''}`;
+const colorList = (keys: { values: { color?: string; background?: string } }[], from: 'color' | 'background', prop: string) =>
+  keys.some((k) => k.values[from]) ? `\n    ${prop}: ${JSON.stringify(keys.map((k) => k.values[from]))},` : '';
 import { getBezierForEasing } from '../engine/animator';
 
 export interface ExportEngineSpec {
@@ -154,6 +159,32 @@ function buildThreeJsKeyframesBlock(
   ]);`;
 }
 
+/** Código que acompaña a la exportación: iguala el encuadre del editor y aplica los keyframes sobre la pose original. */
+export const REST_HELPER = `function prepareClip(model: THREE.Object3D, clip: THREE.AnimationClip): THREE.AnimationClip {
+  if (!model.userData.mfReady) {
+    model.userData.mfReady = true;
+    const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
+    model.scale.multiplyScalar(2 / Math.max(size.x, size.y, size.z, 0.001));
+    const box = new THREE.Box3().setFromObject(model);
+    const center = box.getCenter(new THREE.Vector3());
+    model.position.x -= center.x;
+    model.position.z -= center.z;
+    model.position.y -= box.min.y;
+  }
+  const out = clip.clone();
+  for (const t of out.tracks) {
+    const { nodeName, propertyName, propertyIndex } = THREE.PropertyBinding.parseTrackName(t.name);
+    const node = THREE.PropertyBinding.findNode(model, nodeName);
+    if (!node) continue;
+    const rest = Reflect.get(node, propertyName);
+    t.values = t.values.map((v, i) =>
+      propertyName === 'position' ? v + rest.getComponent(i % 3)
+      : propertyName === 'scale' ? v * rest.getComponent(i % 3)
+      : v + rest[propertyIndex]);
+  }
+  return out;
+}`;
+
 export function generateAnimationExport(
   engine: ExportEngineId,
   tracks: AnimationTrack[],
@@ -173,7 +204,7 @@ export function generateAnimationExport(
       return '// Agrega keyframes en la línea de tiempo 2D o en el Animador 3D para exportar en TypeScript (.ts).';
     }
     const clipBody = buildThreeJsKeyframesBlock(tracks, rigTracks, totalDur);
-    const modelFile = modelInfo?.name || 'modelo-rigged.glb';
+    const modelFile = (modelInfo?.name || 'modelo-rigged.glb').replace(/[^\w.-]/g, '-');
 
     return `import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -181,6 +212,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 export function buildMotionForgeClip3D(): THREE.AnimationClip {
 ${clipBody}
 }
+
+${REST_HELPER}
 
 export async function loadAndAnimateModel3D(
   scene: THREE.Scene,
@@ -192,7 +225,7 @@ export async function loadAndAnimateModel3D(
   scene.add(model);
 
   const mixer = new THREE.AnimationMixer(model);
-  const clip = buildMotionForgeClip3D();
+  const clip = prepareClip(model, buildMotionForgeClip3D());
   const action = mixer.clipAction(clip);
   action.setLoop(${loop ? 'THREE.LoopRepeat, Infinity' : 'THREE.LoopOnce, 1'});
   action.clampWhenFinished = true;
@@ -208,7 +241,7 @@ export async function loadAndAnimateModel3D(
       return '// Agrega keyframes en la línea de tiempo 2D o en el Animador 3D para exportar en React Three Fiber (.tsx).';
     }
     const clipBody = buildThreeJsKeyframesBlock(tracks, rigTracks, totalDur);
-    const modelFile = modelInfo?.name || 'modelo-rigged.glb';
+    const modelFile = (modelInfo?.name || 'modelo-rigged.glb').replace(/[^\w.-]/g, '-');
 
     return `import React, { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
@@ -218,6 +251,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 export function buildMotionForgeClip3D(): THREE.AnimationClip {
 ${clipBody}
 }
+
+${REST_HELPER}
 
 interface MotionForgeModel3DProps {
   url?: string;
@@ -234,7 +269,7 @@ export const MotionForgeModel3D: React.FC<MotionForgeModel3DProps> = ({
   const mixer = useMemo(() => new THREE.AnimationMixer(gltf.scene), [gltf.scene]);
 
   useEffect(() => {
-    const clip = buildMotionForgeClip3D();
+    const clip = prepareClip(gltf.scene, buildMotionForgeClip3D());
     const action = mixer.clipAction(clip);
     action.setLoop(${loop ? 'THREE.LoopRepeat, Infinity' : 'THREE.LoopOnce, 1'});
     action.clampWhenFinished = true;
@@ -250,7 +285,11 @@ export const MotionForgeModel3D: React.FC<MotionForgeModel3DProps> = ({
     mixer.update(delta);
   });
 
-  return <primitive object={gltf.scene} position={position} scale={scale} />;
+  return (
+    <group position={position} scale={scale}>
+      <primitive object={gltf.scene} />
+    </group>
+  );
 };
 `;
   }
@@ -288,7 +327,7 @@ export const MotionForgeModel3D: React.FC<MotionForgeModel3DProps> = ({
     y: ${JSON.stringify(ys)},
     scale: ${JSON.stringify(scales)},
     rotate: ${JSON.stringify(rotates)},
-    opacity: ${JSON.stringify(opacities)},
+    opacity: ${JSON.stringify(opacities)},${colorList(sorted, 'color', 'color')}${colorList(sorted, 'background', 'backgroundColor')}
   }}
   transition={{
     duration: ${totalDur},
@@ -317,7 +356,7 @@ export const MotionForgeModel3D: React.FC<MotionForgeModel3DProps> = ({
         const first = sorted[0];
         lines.push(`  // Pista: ${track.label}`);
         lines.push(
-          `  gsap.set('${selector}', { x: ${first.values.x}, y: ${first.values.y}, scale: ${first.values.scale}, rotation: ${first.values.rotate}, opacity: ${first.values.opacity} });`
+          `  gsap.set('${selector}', { x: ${first.values.x}, y: ${first.values.y}, scale: ${first.values.scale}, rotation: ${first.values.rotate}, opacity: ${first.values.opacity}${colorProps(first.values)} });`
         );
         for (let i = 1; i < sorted.length; i++) {
           const prev = sorted[i - 1];
@@ -334,7 +373,7 @@ export const MotionForgeModel3D: React.FC<MotionForgeModel3DProps> = ({
             custom: 'power3.out',
           };
           lines.push(
-            `  tl.to('${selector}', { x: ${curr.values.x}, y: ${curr.values.y}, scale: ${curr.values.scale}, rotation: ${curr.values.rotate}, opacity: ${curr.values.opacity}, duration: ${segDur}, ease: '${easeMap[curr.easing] || 'power2.out'}' }, ${startAt});`
+            `  tl.to('${selector}', { x: ${curr.values.x}, y: ${curr.values.y}, scale: ${curr.values.scale}, rotation: ${curr.values.rotate}, opacity: ${curr.values.opacity}${colorProps(curr.values)}, duration: ${segDur}, ease: '${easeMap[curr.easing] || 'power2.out'}' }, ${startAt});`
           );
         }
       }
@@ -350,7 +389,7 @@ export const MotionForgeModel3D: React.FC<MotionForgeModel3DProps> = ({
           const prevTime = idx === 0 ? 0 : sorted[idx - 1].time;
           const segMs = Math.round(Math.max(0, kf.time - prevTime) * 1000);
           const b = getBezierForEasing(kf.easing, kf.bezier);
-          return `    {\n      translateX: ${kf.values.x},\n      translateY: ${kf.values.y},\n      scale: ${kf.values.scale},\n      rotate: ${kf.values.rotate},\n      opacity: ${kf.values.opacity},\n      duration: ${segMs},\n      ease: cubicBezier(${b.x1}, ${b.y1}, ${b.x2}, ${b.y2}),\n    }`;
+          return `    {\n      translateX: ${kf.values.x},\n      translateY: ${kf.values.y},\n      scale: ${kf.values.scale},\n      rotate: ${kf.values.rotate},\n      opacity: ${kf.values.opacity}${colorProps(kf.values)},\n      duration: ${segMs},\n      ease: cubicBezier(${b.x1}, ${b.y1}, ${b.x2}, ${b.y2}),\n    }`;
         });
         return `// Pista: ${track.label}\nanimate('[data-mf-id="${track.nodeId}"]', {\n  delay: ${Math.round((track.delay || 0) * 1000)},\n  loop: ${loop},\n  keyframes: [\n${kfArray.join(',\n')}\n  ],\n});`;
       });
@@ -363,9 +402,9 @@ export const MotionForgeModel3D: React.FC<MotionForgeModel3DProps> = ({
         const first = sorted[0]?.values ?? { x: 0, y: 0, scale: 1, rotate: 0, opacity: 1 };
         const steps = sorted.slice(1).map((kf, i) => {
           const segMs = Math.round(Math.max(50, (kf.time - sorted[i].time) * 1000));
-          return `      await next({ x: ${kf.values.x}, y: ${kf.values.y}, scale: ${kf.values.scale}, rotateZ: ${kf.values.rotate}, opacity: ${kf.values.opacity}, config: { duration: ${segMs} } });`;
+          return `      await next({ x: ${kf.values.x}, y: ${kf.values.y}, scale: ${kf.values.scale}, rotateZ: ${kf.values.rotate}, opacity: ${kf.values.opacity}${colorProps(kf.values)}, config: { duration: ${segMs} } });`;
         });
-        return `// Pista: ${track.label}\nconst spring_${idx} = useSpring({\n  from: { x: ${first.x}, y: ${first.y}, scale: ${first.scale}, rotateZ: ${first.rotate}, opacity: ${first.opacity} },\n  delay: ${Math.round((track.delay || 0) * 1000)},\n  loop: ${loop},\n  to: async (next) => {\n${steps.join('\n')}\n  },\n});`;
+        return `// Pista: ${track.label}\nconst spring_${idx} = useSpring({\n  from: { x: ${first.x}, y: ${first.y}, scale: ${first.scale}, rotateZ: ${first.rotate}, opacity: ${first.opacity}${colorProps(first)} },\n  delay: ${Math.round((track.delay || 0) * 1000)},\n  loop: ${loop},\n  to: async (next) => {\n${steps.join('\n')}\n  },\n});`;
       });
       return `import { useSpring, animated } from '@react-spring/web';\n\nexport function useMotionForgeSprings() {\n${hooks.join('\n\n')}\n  return { ${tracks.map((_, i) => `spring_${i}`).join(', ')} };\n}`;
     }

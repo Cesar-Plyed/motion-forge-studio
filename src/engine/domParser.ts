@@ -1,7 +1,10 @@
 import type { CanvasNode, FrameworkId } from '../types/studio';
 import { FRAMEWORK_ADAPTERS } from '../adapters/frameworks';
+import { jsxAttrName } from './icons';
+import { STYLE_EXPR_ATTR, jsxStylesToHtml, styleToJsxAttr } from './jsxStyle';
 
-let idCounter = 1;
+// Arranca en un número distinto en cada carga: las pestañas restauradas conservan ids anteriores.
+let idCounter = Date.now() % 1_000_000;
 
 function nextNodeId(tag: string): string {
   return `mf-${tag.toLowerCase()}-${idCounter++}`;
@@ -106,9 +109,16 @@ export interface ParsedDocument {
   preservedComments: string[];
 }
 
+const JSX_CHILDREN = /(?<![(,=:?]\s*|\b(?:const|let|var)\s+)\{\s*((?:props\.)?children)\s*\}/g;
+
 export function parseCodeToNodes(fullCode: string, framework: FrameworkId): ParsedDocument {
   const adapter = FRAMEWORK_ADAPTERS[framework];
-  const { markup, wrapperBefore, wrapperAfter, bladeTokens } = adapter.extractMarkup(fullCode);
+  const extracted = adapter.extractMarkup(fullCode);
+  const { wrapperBefore, wrapperAfter, bladeTokens } = extracted;
+  // {children} es texto suelto para el parser HTML y perdería su posición: se trata como un elemento.
+  const markup = framework === 'react'
+    ? jsxStylesToHtml(extracted.markup).replace(JSX_CHILDREN, '<mf-children data-expr="$1"></mf-children>')
+    : extracted.markup;
 
   const parser = new DOMParser();
   const doc = parser.parseFromString(`<div id="__mf_root__">${markup}</div>`, 'text/html');
@@ -132,7 +142,7 @@ export function parseCodeToNodes(fullCode: string, framework: FrameworkId): Pars
 
 const VOID_TAGS = new Set(['img', 'input', 'br', 'hr', 'meta', 'link']);
 
-function serializeNode(node: CanvasNode, indent = 0): string {
+function serializeNode(node: CanvasNode, jsx: boolean, indent = 0): string {
   const pad = '  '.repeat(indent);
 
   if (node.directive) {
@@ -148,12 +158,17 @@ function serializeNode(node: CanvasNode, indent = 0): string {
     attrParts.push(`class="${node.classes.trim()}"`);
   }
 
+  const { [STYLE_EXPR_ATTR]: styleExpr, ...attrs } = node.attrs;
   const styleStr = serializeStyleObject(node.inlineStyle);
-  if (styleStr) {
-    attrParts.push(`style="${styleStr}"`);
+  const styleAttr = jsx
+    ? styleToJsxAttr(node.inlineStyle, styleExpr)
+    : styleStr && `style="${styleStr}"`;
+  if (styleAttr) {
+    attrParts.push(styleAttr);
   }
 
-  for (const [k, v] of Object.entries(node.attrs)) {
+  for (const [key, v] of Object.entries(attrs)) {
+    const k = jsx ? jsxAttrName(key) : key;
     attrParts.push(v === '' ? k : `${k}="${v}"`);
   }
 
@@ -174,7 +189,7 @@ function serializeNode(node: CanvasNode, indent = 0): string {
     innerLines.push(`${'  '.repeat(indent + 1)}${node.text.trim()}`);
   }
   for (const child of node.children) {
-    innerLines.push(serializeNode(child, indent + 1));
+    innerLines.push(serializeNode(child, jsx, indent + 1));
   }
 
   return `${pad}<${node.tag}${attrString}>\n${innerLines.join('\n')}\n${pad}</${node.tag}>`;
@@ -186,9 +201,19 @@ export function serializeNodesToCode(
   docMeta: Pick<ParsedDocument, 'wrapperBefore' | 'wrapperAfter' | 'bladeTokens' | 'preservedComments'>
 ): string {
   const adapter = FRAMEWORK_ADAPTERS[framework];
-  const body = nodes.map((n) => serializeNode(n, 0)).join('\n');
+  const jsx = framework === 'react';
+  let body = nodes.map((n) => serializeNode(n, jsx, 0)).join('\n');
+  // `return (...)` admite una sola raíz: varias (o un {children} suelto) van en un fragmento.
+  if (jsx && docMeta.wrapperBefore) {
+    if (!nodes.length) body = 'null';
+    else if (nodes.length > 1 || nodes[0].tag === 'mf-children' || nodes[0].directive) {
+      body = `<>\n${body.split('\n').map((l) => `  ${l}`).join('\n')}\n</>`;
+    }
+  }
 
-  return adapter.injectMarkup(body, docMeta.wrapperBefore, docMeta.wrapperAfter, docMeta.bladeTokens);
+  return adapter
+    .injectMarkup(body, docMeta.wrapperBefore, docMeta.wrapperAfter, docMeta.bladeTokens)
+    .replace(/<mf-children\b[^>]*?data-expr="([\w.]+)"[^>]*?(?:\/>|>\s*<\/mf-children>)/g, '{$1}');
 }
 
 export function findNodeById(nodes: CanvasNode[], id: string | null): CanvasNode | null {

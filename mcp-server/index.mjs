@@ -591,6 +591,8 @@ const TOOLS = [
         scale: { type: 'number', description: 'Escala (default 1).' },
         rotate: { type: 'number', description: 'Rotación en grados (default 0).' },
         opacity: { type: 'number', description: 'Opacidad entre 0 y 1 (default 1).' },
+        color: { type: 'string', description: 'Color de texto/icono (#hex o rgb()).' },
+        background: { type: 'string', description: 'Color de fondo (#hex o rgb()).' },
         easing: {
           type: 'string',
           enum: ['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'spring-pop', 'custom'],

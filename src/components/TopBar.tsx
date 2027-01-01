@@ -44,6 +44,7 @@ interface TopBarProps {
   onOpenProjectModal: () => void;
   onNewStandaloneView: () => void;
   onSave: () => void;
+  onSaveAs: () => void;
   onDiscard: () => void;
   onOpenExportModal: () => void;
   onOpenMcpModal: () => void;
@@ -66,11 +67,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenProjectModal,
   onNewStandaloneView,
   onSave,
+  onSaveAs,
   onDiscard,
   onOpenExportModal,
   onOpenMcpModal,
 }) => {
   const desktop = isDesktopRuntime();
+  // Sin archivo, guardar usa la lista «Guardados» y funciona en cualquier entorno.
+  const canSave = CAN_SAVE || !activeFilePath;
 
   return (
     <header className="h-13 bg-studio-panel border-b border-studio-border px-3 py-2 flex items-center justify-between gap-2.5 shrink-0 select-none">
@@ -256,16 +260,22 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
+        {!activeFilePath && (
+          <button onClick={onSaveAs} className="px-3 py-1.5 text-xs font-semibold rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800">
+            Guardar como…
+          </button>
+        )}
+
         <button
           onClick={onSave}
-          disabled={!CAN_SAVE}
+          disabled={!canSave}
           className={`disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-semibold rounded-md flex items-center gap-1.5 transition ${
             isDirty
               ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/20'
               : 'bg-studio-elevated text-slate-400 border border-studio-border hover:text-slate-200'
           }`}
           title={
-            !CAN_SAVE
+            !canSave
               ? 'Guardar solo funciona ejecutando la app localmente'
               : activeFilePath
               ? `Guardar cambios en disco: ${activeFilePath} (Ctrl+S)`
@@ -273,7 +283,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           }
         >
           {isDirty ? <AlertCircle className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
-          <span>{!CAN_SAVE ? 'Guardar (solo local)' : isDirty ? 'Guardar cambios' : 'Guardado'}</span>
+          <span>{!canSave ? 'Guardar (solo local)' : isDirty ? 'Guardar cambios' : 'Guardado'}</span>
         </button>
       </div>
     </header>

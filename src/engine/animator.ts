@@ -1,3 +1,4 @@
+import { lerpColor } from './color';
 import type { AnimationTrack, CubicBezier, EasingName, KeyframeValues } from '../types/studio';
 
 export const DEFAULT_KEYFRAME_VALUES: KeyframeValues = {
@@ -94,6 +95,8 @@ export function evaluateTrackAtTime(track: AnimationTrack, rawTime: number): Key
         scale: Number(lerp(k1.values.scale, k2.values.scale, eased).toFixed(3)),
         rotate: Number(lerp(k1.values.rotate, k2.values.rotate, eased).toFixed(2)),
         opacity: Number(Math.max(0, Math.min(1, lerp(k1.values.opacity, k2.values.opacity, eased))).toFixed(3)),
+        color: lerpColor(k1.values.color, k2.values.color, eased),
+        background: lerpColor(k1.values.background, k2.values.background, eased),
       };
     }
   }

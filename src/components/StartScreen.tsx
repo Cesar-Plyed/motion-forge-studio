@@ -96,7 +96,7 @@ export const StartScreen: React.FC<{
     query ? files.filter((f) => f.toLowerCase().includes(query)) : files;
 
   return (
-    <div className="fixed inset-0 z-40 flex overflow-hidden bg-studio-bg text-sm text-slate-200">
+    <div className="fixed inset-x-0 bottom-0 top-9 z-40 flex overflow-hidden bg-studio-bg text-sm text-slate-200">
       <div aria-hidden className="pointer-events-none absolute inset-0">
         <div className="absolute -left-40 -top-44 h-[30rem] w-[30rem] rounded-full bg-indigo-600/20 blur-[130px]" />
         <div className="absolute -bottom-52 right-0 h-[34rem] w-[34rem] rounded-full bg-fuchsia-600/10 blur-[150px]" />

@@ -6,11 +6,11 @@ function buildStarterBody(uiLib: UiLibraryId, classAttr: 'class' | 'className'):
   const c = classAttr;
 
   if (uiLib === 'bulma') {
-    return `<section ${c}="box p-5 is-flex is-flex-direction-column" style="max-width: 460px; gap: 12px;" data-mf-id="node-hero-card">
-  <span ${c}="tag is-success is-light is-rounded" style="width: fit-content;" data-mf-id="node-badge">Bulma 1.0 + MotionForge</span>
+    return `<section ${c}="box p-5 is-flex is-flex-direction-column" ${classAttr === 'className' ? "style={{ maxWidth: '460px', gap: '12px' }}" : 'style="max-width: 460px; gap: 12px;"'} data-mf-id="node-hero-card">
+  <span ${c}="tag is-success is-light is-rounded" ${classAttr === 'className' ? "style={{ width: 'fit-content' }}" : 'style="width: fit-content;"'} data-mf-id="node-badge">Bulma 1.0 + MotionForge</span>
   <h2 ${c}="title is-4 mb-0" data-mf-id="node-title">Diseña y anima con Bulma</h2>
   <p ${c}="subtitle is-6 mb-2" data-mf-id="node-desc">Arrastra o redimensiona cualquier capa directamente en el lienzo. Guarda con Ctrl+S.</p>
-  <div ${c}="is-flex is-align-items-center" style="gap: 12px;" data-mf-id="node-actions">
+  <div ${c}="is-flex is-align-items-center" ${classAttr === 'className' ? "style={{ gap: '12px' }}" : 'style="gap: 12px;"'} data-mf-id="node-actions">
     <button ${c}="button is-primary is-rounded has-text-weight-semibold" data-mf-id="node-cta">Probar Animación</button>
     <div ${c}="notification is-link is-light mb-0 p-3" data-mf-id="node-box">Caja Animable</div>
   </div>
@@ -124,7 +124,8 @@ ${buildStarterBody(uiLib, 'className')
             .map((l) => '    ' + l)
             .join('\n')
         : jsx;
-      return `${before}${indented}${after}`;
+      // La sangría que quedó en `before` se quita para que no crezca en cada guardado.
+      return `${before.replace(/(\n)[ \t]+$/, '$1')}${indented}${after}`;
     },
   },
 

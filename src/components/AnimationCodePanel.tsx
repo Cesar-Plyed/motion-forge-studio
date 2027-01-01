@@ -14,7 +14,7 @@ export const AnimationCodePanel: React.FC<{
   const generated = tracks.map((t) => trackToCss(t, duration, loop, false)).filter(Boolean).join('\n\n');
 
   return (
-    <section className="h-2/5 min-h-[140px] flex flex-col border-t border-l border-studio-border bg-[#0b0e14]">
+    <section className="h-full w-full min-h-0 flex flex-col border-t border-l border-studio-border bg-[#0b0e14]">
       <h3 className="px-3 py-1 text-xs text-slate-300 border-b border-studio-border">
         Animación (CSS){' '}
         {invalid && <span role="status" className="text-amber-300">· incompleto, aún sin aplicar</span>}

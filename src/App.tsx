@@ -1,3 +1,21 @@
+import { Panel } from './components/Panel';
+import { SVG_TAGS, presetKeyframes } from './engine/icons';
+import { readAnimations, writeAnimations } from './engine/animApply';
+import { addModelToProject } from './services/addModel';
+import { publishModels } from './services/publish3d';
+import { modelPaths } from './exporters/model3dBlock';
+import { modelPath } from './services/models';
+import { Rig3DContext } from './components/Rig3DContext';
+import { evaluateRigTrackAtTime, DEFAULT_RIG_VALUES } from './engine/rig';
+import { motionPair } from './engine/pair';
+import { angularComponent, writeProjectFiles } from './services/projectFiles';
+import type { NewFileKind } from './components/NewFileForm';
+import { saveAs } from './services/saveAs';
+import { animKey, loadAnim, buildFile, persistWorkspace, type WorkspaceState } from './services/workspace';
+import { readScrollEffects, writeScrollEffects, type ScrollEffect } from './engine/scrollApply';
+import { ScrollContext } from './components/ScrollContext';
+import { moveNode, type DropTarget } from './engine/moveNode';
+import { allowFramework } from './services/frameworkGuard';
 import { pickInitialFile } from './services/pickView';
 import { registerModel } from './services/models';
 import { CreateProjectModal } from './components/CreateProjectModal';
@@ -73,48 +91,71 @@ function findParentNode(nodes: CanvasNode[], id: string): CanvasNode | null {
   return null;
 }
 
-export default function App() {
-  const [framework, setFramework] = useState<FrameworkId>('react');
-  const [uiLib, setUiLib] = useState<UiLibraryId>('tailwind');
-  const [layout, setLayout] = useState<WorkspaceLayout>('split');
-  const [stageMode, setStageMode] = useState<StudioStageMode>('2d');
-  const [dragMode, setDragMode] = useState<CanvasDragMode>('layout');
-  const [canvasTheme, setCanvasTheme] = useState<CanvasThemeMode>('dark');
+interface AppProps {
+  tabId: string;
+  initial: Partial<WorkspaceState>;
+  onState: (tabId: string, state: WorkspaceState) => void;
+  onOpenTab: (state: Partial<WorkspaceState>) => void;
+}
 
-  const [project, setProject] = useState<ProjectInfo | null>(null);
-  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+const CodeFrame = ({ split, children }: { split: boolean; children: React.ReactNode }) =>
+  split ? (
+    <Panel id="code" title="Código" side="right" size={Math.max(420, Math.round(window.innerWidth * 0.28))} min={290} max={1100}>
+      {children}
+    </Panel>
+  ) : (
+    <div className="flex-1 min-w-[290px] min-h-0 flex flex-col">{children}</div>
+  );
+
+export default function App({ tabId, initial, onState, onOpenTab }: AppProps) {
+  const [init] = useState(initial);
+  const [framework, setFramework] = useState<FrameworkId>(init.framework ?? 'react');
+  const [uiLib, setUiLib] = useState<UiLibraryId>(init.uiLib ?? 'tailwind');
+  const [layout, setLayout] = useState<WorkspaceLayout>(init.layout ?? 'split');
+  const [stageMode, setStageMode] = useState<StudioStageMode>(init.stageMode ?? '2d');
+  const [dragMode, setDragMode] = useState<CanvasDragMode>(init.dragMode ?? 'layout');
+  const [canvasTheme, setCanvasTheme] = useState<CanvasThemeMode>(init.canvasTheme ?? 'light');
+
+  const [project, setProject] = useState<ProjectInfo | null>(init.project ?? null);
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(init.activeFilePath ?? null);
   const [projectNotice, setProjectNotice] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
 
   const initialCode = useMemo(
-    () => FRAMEWORK_ADAPTERS['react'].createStarterTemplate('tailwind'),
+    () => init.draftCode ?? FRAMEWORK_ADAPTERS[init.framework ?? 'react'].createStarterTemplate(init.uiLib ?? 'tailwind'),
     []
   );
-  const [savedCode, setSavedCode] = useState<string>(initialCode);
+  const [savedCode, setSavedCode] = useState<string>(init.savedCode ?? initialCode);
   const [draftCode, setDraftCode] = useState<string>(initialCode);
   const [parsedDoc, setParsedDoc] = useState<ParsedDocument>(() =>
-    parseCodeToNodes(initialCode, 'react')
+    init.parsedDoc ?? parseCodeToNodes(initialCode, init.framework ?? 'react')
   );
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>('node-hero-card');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    init.selectedNodeId !== undefined ? init.selectedNodeId : 'node-hero-card'
+  );
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
-  const [tracks, setTracks] = useState<AnimationTrack[]>(() => createDefaultTracks());
+  const [tracks, setTracks] = useState<AnimationTrack[]>(() => init.tracks ?? createDefaultTracks());
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
-  const [currentTime, setCurrentTime] = useState<number>(0);
-  const [duration, setDuration] = useState<number>(3);
+  const [currentTime, setCurrentTime] = useState<number>(init.currentTime ?? 0);
+  const [duration, setDuration] = useState<number>(init.duration ?? 3);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [loop, setLoop] = useState<boolean>(true);
+  const [loop, setLoop] = useState<boolean>(init.loop ?? true);
 
   // 3D Rig & Model state
-  const [model3D, setModel3D] = useState<ImportedModel3D | null>(null);
-  const [rigTracks, setRigTracks] = useState<RigTrack[]>([]);
+  const [model3D, setModel3D] = useState<ImportedModel3D | null>(init.model3D ?? null);
+  const [rigTracks, setRigTracks] = useState<RigTrack[]>(init.rigTracks ?? []);
 
   const [exportOpen, setExportOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [mcpConnected, setMcpConnected] = useState(false);
 
-  const isDirty = draftCode !== savedCode;
+  const [savedAnim, setSavedAnim] = useState(() => init.savedAnim ?? animKey({ tracks, duration, loop, rigTracks }));
+  const [draftId] = useState(() => init.draftId ?? `draft-${tabId}`);
+  const markAnim = (tr: AnimationTrack[]) => setSavedAnim(animKey({ tracks: tr, duration, loop, rigTracks }));
+
+  const isDirty = draftCode !== savedCode || savedAnim !== animKey({ tracks, duration, loop, rigTracks });
 
   const lastFrameRef = useRef<number | null>(null);
   useEffect(() => {
@@ -145,19 +186,45 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, duration, loop]);
 
-  const handleSave = async () => {
-    if (!CAN_SAVE) return;
+  const snapshot = (): WorkspaceState => ({
+    framework, uiLib, layout, stageMode, dragMode, canvasTheme, project, activeFilePath, savedCode, draftCode,
+    parsedDoc, selectedNodeId, tracks, rigTracks, duration, loop, currentTime, savedAnim, showStart, draftId, model3D,
+  });
+
+  const handleSaveAs = async () => {
+    const ext = ({ react: 'tsx', vue: 'vue', blade: 'blade.php', astro: 'astro' } as Record<string, string>)[framework] ?? 'html';
+    const out = buildFile(snapshot(), `Vista.${ext}`);
     try {
-      if (activeFilePath) {
-        const res = await writeLocalFile(activeFilePath, draftCode);
-        if ('downloaded' in res) {
-          alert('Este proyecto se subió como copia, así que el archivo se descargó. Para guardar directo, vuelve a importarlo con «Explorar» ejecutando npm run dev.');
-          setSaveFeedback('Archivo descargado');
-        } else setSaveFeedback('Guardado en disco');
-      } else {
-        setSaveFeedback('Borrador consolidado');
+      const res = await saveAs(out.code, `Vista.${ext}`);
+      if (!res) return;
+      if (res.path) setActiveFilePath(res.path);
+      setDraftCode(out.code);
+      setSavedCode(out.code);
+      setParsedDoc({ ...parseCodeToNodes(out.code, framework), nodes: parsedDoc.nodes });
+      markAnim(tracks);
+      const notice = framework === 'react' ? await publishModels(null, modelPaths(parsedDoc.nodes), out.typed) : null;
+      if (notice) alert(notice);
+      if (out.failed) alert('El archivo se guardó sin las animaciones: no pude marcar un elemento.');
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Error al guardar archivo.');
+    }
+  };
+
+  const handleSave = async () => {
+    if (showStart || (activeFilePath && !CAN_SAVE)) return;
+    try {
+      const res = await persistWorkspace(snapshot());
+      if (res.downloaded) alert('Este proyecto se subió como copia, así que el archivo se descargó. Para guardar directo, vuelve a importarlo con «Explorar» ejecutando npm run dev.');
+      setSaveFeedback(!activeFilePath ? 'Guardado en «Guardados»' : res.downloaded ? 'Archivo descargado' : 'Guardado en disco');
+      const written = res.code ?? draftCode;
+      if (written !== draftCode) {
+        setDraftCode(written);
+        setParsedDoc({ ...parseCodeToNodes(written, framework), nodes: parsedDoc.nodes });
       }
-      setSavedCode(draftCode);
+      if (res.notice) alert(res.notice);
+      if (res.failed) alert('El código se guardó, pero no pude marcar un elemento: las animaciones quedaron solo en este navegador.');
+      setSavedCode(written);
+      markAnim(tracks);
       setTimeout(() => setSaveFeedback(null), 2200);
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Error al guardar archivo.');
@@ -184,12 +251,26 @@ export default function App() {
     });
   }, []);
 
-  const [showStart, setShowStart] = useState(true);
+  const [showStart, setShowStart] = useState(init.showStart ?? true);
   const [creating, setCreating] = useState(false);
   useEffect(() => {
-    const home = () => setShowStart(true);
+    const home = () => onOpenTab({ showStart: true });
     window.addEventListener('mf-home', home);
     return () => window.removeEventListener('mf-home', home);
+  }, [onOpenTab]);
+
+  useEffect(() => {
+    onState(tabId, snapshot());
+  }, [framework, uiLib, layout, stageMode, dragMode, canvasTheme, project, activeFilePath, savedCode, draftCode,
+    parsedDoc, selectedNodeId, tracks, rigTracks, duration, loop, currentTime, savedAnim, showStart, model3D]);
+
+  useEffect(() => {
+    if (init.pendingFile) {
+      loadFile(init.pendingFile, framework).catch((err: unknown) =>
+        setProjectNotice(err instanceof Error ? err.message : 'No se pudo abrir el archivo.'));
+    } else if (init.pendingProject && project) {
+      handleConfirmProject(project, framework, uiLib);
+    }
   }, []);
 
   useEffect(() => {
@@ -213,7 +294,14 @@ export default function App() {
   const nodeFor = (id?: string) => (id ? findNodeById(parsedDoc.nodes, id) : selectedNode);
 
   const addKeyframeAt = (t: number, id?: string) => {
-    const node = nodeFor(id);
+    const rigTarget = id?.startsWith('rig:') ? id.slice(4) : !id && stageMode === '3d' ? '__root__' : null;
+    if (rigTarget) {
+      const track = rigTracks.find((x) => x.targetName === rigTarget);
+      const values = track ? evaluateRigTrackAtTime(track, t) : { ...DEFAULT_RIG_VALUES };
+      handleUpsertRigKeyframe(rigTarget, rigTarget !== '__root__', values, 'ease-out', t);
+      return;
+    }
+    const node = (!id && motionPair(parsedDoc.nodes, selectedNodeId)?.container) || nodeFor(id);
     if (!node) return;
     const tr = tracks.find((x) => x.nodeId === node.id);
     handleUpsertKeyframe(node, tr ? evaluateTrackAtTime(tr, t) : { ...DEFAULT_KEYFRAME_VALUES }, 'ease-out', t);
@@ -261,6 +349,27 @@ export default function App() {
     setDraftCode(nextCode);
   };
 
+  const scrollEffects = readScrollEffects(draftCode);
+  const saveScrollEffects = (effects: ScrollEffect[]) => {
+    const next = writeScrollEffects(draftCode, effects, /\.tsx$/.test(activeFilePath ?? '.tsx'));
+    if (next === null) return false;
+    handleCodeChange(next);
+    return true;
+  };
+  const applyScrollEffect = (effect: ScrollEffect) =>
+    saveScrollEffects([...scrollEffects.filter((e) => e.nodeId !== effect.nodeId), effect]);
+
+  // Cambiar la velocidad comprime o estira los tiempos de esa pista.
+  const handleTrackSpeed = (nodeId: string, factor: number) => {
+    const track = tracks.find((t) => t.nodeId === nodeId);
+    if (!track) return;
+    const scaled = (time: number) => Number((time / factor).toFixed(2));
+    const next = { ...track, delay: scaled(track.delay || 0), keyframes: track.keyframes.map((k) => ({ ...k, time: scaled(k.time) })) };
+    const end = next.delay + Math.max(0, ...next.keyframes.map((k) => k.time));
+    if (end > duration) setDuration(Number(end.toFixed(2)));
+    setTracks((prev) => prev.map((t) => (t.nodeId === nodeId ? next : t)));
+  };
+
   const handleCodeChange = (nextCode: string) => {
     setDraftCode(nextCode);
     const reparsed = parseCodeToNodes(nextCode, framework);
@@ -268,6 +377,11 @@ export default function App() {
   };
 
   const handleDiscard = () => {
+    const [tr, dur, lp, rig] = JSON.parse(savedAnim);
+    setTracks(tr);
+    setDuration(dur);
+    setLoop(lp);
+    setRigTracks(rig);
     setDraftCode(savedCode);
     setParsedDoc(parseCodeToNodes(savedCode, framework));
   };
@@ -283,17 +397,18 @@ export default function App() {
     const parsed = parseCodeToNodes(tpl, fw);
     setParsedDoc(parsed);
     setSelectedNodeId(parsed.nodes[0]?.id ?? null);
-    setTracks(createDefaultTracks());
+    const fresh = createDefaultTracks();
+    setTracks(fresh);
+    markAnim(fresh);
     setCurrentTime(0);
     setIsPlaying(false);
   };
 
-  const loadStandaloneTemplate = (fw: FrameworkId, lib: UiLibraryId) => {
-    setProject(null);
-    applyTemplate(fw, lib);
-  };
+  const loadStandaloneTemplate = (fw: FrameworkId, lib: UiLibraryId) =>
+    onOpenTab({ showStart: false, framework: fw, uiLib: lib });
 
   const handleChangeFramework = (nextFw: FrameworkId) => {
+    if (activeFilePath && !allowFramework(framework, nextFw)) return;
     setFramework(nextFw);
     if (!activeFilePath) {
       const tpl = FRAMEWORK_ADAPTERS[nextFw].createStarterTemplate(uiLib);
@@ -318,29 +433,40 @@ export default function App() {
   const frameworkForFile = (relativePath: string, fallback: FrameworkId): FrameworkId =>
     fallback;
 
-  // Prefer a real view over a layout partial so opening a project shows a page.
-  const loadProjectFile = async (
-    info: ProjectInfo,
-    relativePath: string,
-    currentFw: FrameworkId
-  ) => {
+  const fullPathOf = (info: ProjectInfo, relativePath: string) => {
     const sep = info.rootPath.includes('\\') ? '\\' : '/';
-    const fullPath = `${info.rootPath}${sep}${relativePath.replace(/\//g, sep)}`;
-    const fileFramework = frameworkForFile(relativePath, currentFw);
+    return `${info.rootPath}${sep}${relativePath.replace(/\//g, sep)}`;
+  };
+
+  const loadFile = async (fullPath: string, currentFw: FrameworkId) => {
     const { content } = await readLocalFile(fullPath);
+    const parsed = parseCodeToNodes(content, currentFw);
+    const anim = readAnimations(content) ?? loadAnim(fullPath, parsed.nodes);
     setActiveFilePath(fullPath);
     setSavedCode(content);
     setDraftCode(content);
-    const parsed = parseCodeToNodes(content, fileFramework);
-    setFramework(fileFramework);
+    setFramework(currentFw);
     setParsedDoc(parsed);
     setSelectedNodeId(parsed.nodes[0]?.id ?? null);
-    setTracks([]);
+    const next = { tracks: anim?.tracks ?? [], duration: anim?.duration ?? duration, loop: anim?.loop ?? loop, rigTracks: anim?.rigTracks ?? [] };
+    setTracks(next.tracks);
+    setDuration(next.duration);
+    setLoop(next.loop);
+    setRigTracks(next.rigTracks);
+    setSavedAnim(animKey(next));
     setCurrentTime(0);
     setProjectNotice(null);
   };
 
+  // Prefer a real view over a layout partial so opening a project shows a page.
+  const loadProjectFile = (info: ProjectInfo, relativePath: string, currentFw: FrameworkId) =>
+    loadFile(fullPathOf(info, relativePath), frameworkForFile(relativePath, currentFw));
+
   const handleConfirmProject = async (info: ProjectInfo, fw: FrameworkId, lib: UiLibraryId) => {
+    if (!showStart && isDirty) {
+      onOpenTab({ showStart: false, project: info, framework: fw, uiLib: lib, pendingProject: true });
+      return;
+    }
     setProject(info);
     rememberProject(info);
     setShowStart(false);
@@ -364,16 +490,33 @@ export default function App() {
     });
   };
 
+  const handleCreateFile = async (kind: NewFileKind, name: string) => {
+    if (!project) return;
+    const files = kind === 'angular' ? angularComponent(name) : { [name]: '' };
+    await writeProjectFiles(project, files);
+    const views = Object.keys(files).filter((f) => /\.(tsx|jsx|vue|astro|html)$/.test(f));
+    const next = { ...project, files: [...new Set([...project.files, ...views])] };
+    setProject(next);
+    alert(`Creado: ${Object.keys(files).join(', ')}`);
+    if (views[0]) {
+      onOpenTab({ showStart: false, project: next, framework: kind === 'angular' ? 'angular' : framework, uiLib, pendingFile: fullPathOf(next, views[0]) });
+    }
+  };
+
+  const handleAddModelToProject = async () => {
+    try {
+      if (!project || !model3D) throw new Error('Abre tu proyecto e importa tu modelo primero.');
+      alert(await addModelToProject(project, framework, model3D, { tracks, rigTracks, duration, loop }));
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'No se pudo agregar el modelo.');
+    }
+  };
+
   const handleOpenProjectFile = async (relativePath: string) => {
     if (!project) return;
-    if (isDirty && !confirm('Tienes cambios sin guardar. ¿Abrir otro archivo y descartarlos?')) {
-      return;
-    }
-    try {
-      await loadProjectFile(project, relativePath, framework);
-    } catch (err) {
-      setProjectNotice(err instanceof Error ? err.message : 'No se pudo abrir el archivo.');
-    }
+    const pendingFile = fullPathOf(project, relativePath);
+    if (pendingFile === activeFilePath) return;
+    onOpenTab({ showStart: false, project, framework, uiLib, pendingFile });
   };
 
   const handleReconnectProject = async () => {
@@ -424,6 +567,20 @@ export default function App() {
     if (clonedId) setSelectedNodeId(clonedId);
   };
 
+  const handleMoveNode = (dragId: string, target: DropTarget) => {
+    const moved = moveNode(parsedDoc.nodes, dragId, target);
+    if (moved === parsedDoc.nodes) return;
+    // El desplazamiento libre era relativo a la posición anterior: solo se conserva la rotación.
+    const nextNodes = updateNodeById(moved, dragId, (n) => {
+      const { transform, ...inlineStyle } = n.inlineStyle;
+      const { rotate } = parseLayoutTransform(transform);
+      const kept = formatLayoutTransform({ x: 0, y: 0, rotate });
+      return { ...n, inlineStyle: kept ? { ...inlineStyle, transform: kept } : inlineStyle };
+    });
+    commitVisualNodesToDraft(nextNodes);
+    setSelectedNodeId(dragId);
+  };
+
   const handleMoveNodeOffset = (nodeId: string, offset: -1 | 1) => {
     const nextNodes = moveSiblingOffset(parsedDoc.nodes, nodeId, offset);
     commitVisualNodesToDraft(nextNodes);
@@ -448,7 +605,56 @@ export default function App() {
     commitVisualNodesToDraft(nextNodes);
   };
 
-  const ensureTrackForNode = (node: CanvasNode) => {
+  // Contenedor y 3D van siempre juntos: al animar uno se crea el keyframe que falte en el otro.
+  const seedRig = (times: number[]) => {
+    setRigTracks((prev) => {
+      const old = prev.find((t) => t.targetName === '__root__');
+      const missing = times.filter((time) => !old?.keyframes.some((k) => Math.abs(k.time - time) < 0.06));
+      if (!missing.length) return prev;
+      const added = missing.map((time) => ({
+        id: `rkf-${Date.now()}-${time}`,
+        time,
+        easing: 'ease-out' as const,
+        values: old ? evaluateRigTrackAtTime(old, time) : { ...DEFAULT_RIG_VALUES },
+      }));
+      const track = {
+        targetName: '__root__',
+        isBone: false,
+        keyframes: [...(old?.keyframes ?? []), ...added].sort((a, b) => a.time - b.time),
+      };
+      return old ? prev.map((t) => (t === old ? track : t)) : [...prev, track];
+    });
+  };
+
+  const seed2D = (node: CanvasNode, times: number[]) => {
+    setTracks((prev) => {
+      const old = prev.find((t) => t.nodeId === node.id);
+      const missing = times.filter((time) => !old?.keyframes.some((k) => Math.abs(k.time - time) < 0.06));
+      if (!missing.length) return prev;
+      const added = missing.map((time) => ({
+        id: `kf-${node.id}-${Date.now()}-${time}`,
+        time,
+        easing: 'ease-out' as const,
+        values: old?.keyframes.length ? evaluateTrackAtTime(old, time) : { ...DEFAULT_KEYFRAME_VALUES },
+      }));
+      const track = {
+        nodeId: node.id,
+        label: old?.label ?? `<${node.tag}> ${node.text.slice(0, 14) || node.id}`,
+        delay: old?.delay ?? 0,
+        keyframes: [...(old?.keyframes ?? []), ...added].sort((a, b) => a.time - b.time),
+      };
+      return old ? prev.map((t) => (t === old ? track : t)) : [...prev, track];
+    });
+  };
+
+  const seedPairedRig = (node: CanvasNode, times: number[]) => {
+    if (motionPair(parsedDoc.nodes, node.id)?.container.id === node.id) seedRig(times);
+  };
+
+  const ensureTrackForNode = (target: CanvasNode) => {
+    const pair = motionPair(parsedDoc.nodes, target.id);
+    const node = pair?.container ?? target;
+    if (pair) seedRig([0, Math.min(1, duration)]);
     setTracks((prev) => {
       if (prev.some((t) => t.nodeId === node.id)) return prev;
       return [
@@ -485,6 +691,7 @@ export default function App() {
     delay?: number
   ) => {
     const tSnap = Number((explicitTime !== undefined ? explicitTime : currentTime).toFixed(2));
+    seedPairedRig(node, [tSnap]);
     setTracks((prev) => {
       const existing = prev.find((tr) => tr.nodeId === node.id);
       if (!existing) {
@@ -531,6 +738,7 @@ export default function App() {
       const endTime = Number(Math.max(1.0, duration).toFixed(2));
       const newDuration = Math.max(duration, endTime);
       const endKfId = `kf-${Date.now()}-end`;
+      seedPairedRig(node, [0, endTime]);
       setDuration(newDuration);
       setTracks((prev) => [
         ...prev.filter((t) => t.nodeId !== node.id),
@@ -572,10 +780,14 @@ export default function App() {
       lastKf.values.scale === 1 &&
       lastKf.values.rotate === 0;
 
-    const expandedValues: KeyframeValues = isAtRest
-      ? { x: 24, y: -12, scale: 1.05, rotate: 0, opacity: 1 }
-      : { x: 0, y: 0, scale: 1, rotate: 0, opacity: 1 };
+    const expandedValues: KeyframeValues = {
+      ...sorted[0].values,
+      ...(isAtRest ? { x: 24, y: -12, scale: 1.05 } : { x: 0, y: 0, scale: 1 }),
+      rotate: 0,
+      opacity: 1,
+    };
 
+    seedPairedRig(node, [endTime]);
     setDuration(newDuration);
     setTracks((prev) =>
       prev.map((tr) =>
@@ -608,6 +820,8 @@ export default function App() {
     explicitTime?: number
   ) => {
     const tSnap = Number((explicitTime !== undefined ? explicitTime : currentTime).toFixed(2));
+    const pair = stageMode === '2d' ? motionPair(parsedDoc.nodes, selectedNodeId) : null;
+    if (pair) seed2D(pair.container, [tSnap]);
     setRigTracks((prev) => {
       const existing = prev.find((t) => t.targetName === targetName);
       if (!existing) {
@@ -639,6 +853,71 @@ export default function App() {
     });
   };
 
+  // Color real del elemento en el lienzo, como punto de partida de la animación.
+  const paintOf = (nodeId: string, key: 'color' | 'background') => {
+    const docs = [document, ...Array.from(document.querySelectorAll('iframe'), (f) => f.contentDocument)];
+    for (const doc of docs) {
+      const el = doc?.querySelector(`[data-mf-id="${nodeId}"]`);
+      if (el) {
+        const style = el.ownerDocument.defaultView!.getComputedStyle(el);
+        return key === 'color' ? style.color : style.backgroundColor;
+      }
+    }
+    return key === 'color' ? '#000000' : '#ffffff';
+  };
+
+  const handleTrackColor = (node: CanvasNode, key: 'color' | 'background', value: string | null) => {
+    const existing = tracks.find((t) => t.nodeId === node.id);
+    if (value === null) {
+      setTracks((prev) => prev.map((t) => t.nodeId !== node.id ? t
+        : { ...t, keyframes: t.keyframes.map((k) => ({ ...k, values: { ...k.values, [key]: undefined } })) }));
+      return;
+    }
+    const animated = existing?.keyframes.some((k) => k.values[key]);
+    const base = animated ? undefined : paintOf(node.id, key);
+    setTracks((prev) => {
+      const track = prev.find((t) => t.nodeId === node.id) ?? {
+        nodeId: node.id,
+        label: `<${node.tag}> ${node.text.slice(0, 14) || node.id}`,
+        delay: 0,
+        keyframes: [0, Math.min(1, duration)].map((time, i) => ({
+          id: `kf-${Date.now()}-${i}`, time, easing: 'ease-in-out' as const, values: { ...DEFAULT_KEYFRAME_VALUES },
+        })),
+      };
+      const seeded = base
+        ? { ...track, keyframes: track.keyframes.map((k) => ({ ...k, values: { ...k.values, [key]: base } })) }
+        : track;
+      return [...prev.filter((t) => t.nodeId !== node.id), seeded];
+    });
+    if (!existing) seedPairedRig(node, [0, Math.min(1, duration)]);
+    const values = existing ? evaluateTrackAtTime(existing, currentTime) : { ...DEFAULT_KEYFRAME_VALUES };
+    handleUpsertKeyframe(node, { ...values, [key]: value }, 'ease-in-out');
+  };
+
+  const handleApplyPreset = (node: CanvasNode, presetId: string) => {
+    const old = tracks.find((t) => t.nodeId === node.id);
+    const track: AnimationTrack = {
+      nodeId: node.id,
+      label: `<${node.tag}> ${node.text.slice(0, 14) || node.id}`,
+      delay: old?.delay ?? 0,
+      keyframes: presetKeyframes(presetId, old?.keyframes[0]?.values),
+    };
+    seedPairedRig(node, track.keyframes.map((k) => k.time));
+    setTracks((prev) => [...prev.filter((t) => t.nodeId !== node.id), track]);
+    setDuration((d) => Math.max(d, 1 + track.delay));
+    setSelectedKeyframeId(null);
+    setCurrentTime(0);
+    setIsPlaying(true);
+  };
+
+  const handleAddIcon = (icon: CanvasNode) => {
+    const selected = selectedNodeId ? findNodeById(parsedDoc.nodes, selectedNodeId) : null;
+    const closed = !selected || selected.directive || SVG_TAGS.has(selected.tag) || ['img', 'input', 'br', 'hr', 'textarea'].includes(selected.tag);
+    const parentId = closed ? parsedDoc.nodes[0]?.id ?? null : selected.id;
+    commitVisualNodesToDraft(appendChildNode(parsedDoc.nodes, parentId, icon));
+    setSelectedNodeId(icon.id);
+  };
+
   const handleUpdateTrackDelay = (nodeId: string, delay: number) => {
     setTracks((prev) => prev.map((t) => (t.nodeId === nodeId ? { ...t, delay } : t)));
   };
@@ -658,14 +937,23 @@ export default function App() {
     setCurrentTime(newTime);
   };
 
+  // Sin keyframes no queda pista.
   const handleDeleteKeyframe = (nodeId: string, kfId: string) => {
-    setTracks((prev) =>
-      prev.map((tr) =>
-        tr.nodeId === nodeId
-          ? { ...tr, keyframes: tr.keyframes.filter((k) => k.id !== kfId) }
-          : tr
-      )
-    );
+    if (nodeId.startsWith('rig:')) {
+      const target = nodeId.slice(4);
+      setRigTracks((prev) =>
+        prev
+          .map((tr) => (tr.targetName === target ? { ...tr, keyframes: tr.keyframes.filter((k) => k.id !== kfId) } : tr))
+          .filter((tr) => tr.keyframes.length)
+      );
+    } else {
+      setTracks((prev) =>
+        prev
+          .map((tr) => (tr.nodeId === nodeId ? { ...tr, keyframes: tr.keyframes.filter((k) => k.id !== kfId) } : tr))
+          .filter((tr) => tr.keyframes.length)
+      );
+    }
+    setSelectedKeyframeId(null);
   };
 
   // Live MCP Bridge Sync
@@ -758,16 +1046,8 @@ export default function App() {
             await handleOpenProjectFile(rawPath);
             return { ok: true, opened: rawPath };
           }
-          const { filePath, content } = await readLocalFile(rawPath);
-          setActiveFilePath(filePath);
-          setSavedCode(content);
-          setDraftCode(content);
-          const parsed = parseCodeToNodes(content, snap.framework);
-          setParsedDoc(parsed);
-          setSelectedNodeId(parsed.nodes[0]?.id ?? null);
-          setTracks([]);
-          setCurrentTime(0);
-          return { ok: true, filePath };
+          onOpenTab({ showStart: false, framework: snap.framework, uiLib: snap.uiLib, pendingFile: rawPath });
+          return { ok: true, filePath: rawPath };
         }
 
         case 'studio_new_standalone_view': {
@@ -912,6 +1192,8 @@ export default function App() {
             scale: Number(args.scale ?? 1),
             rotate: Number(args.rotate ?? 0),
             opacity: Number(args.opacity ?? 1),
+            color: args.color ? String(args.color) : undefined,
+            background: args.background ? String(args.background) : undefined,
           };
           const easing = (args.easing as EasingName) || 'ease-out';
           handleUpsertKeyframe(
@@ -1056,11 +1338,6 @@ export default function App() {
     [parsedDoc.nodes, selectedNodeId]
   );
 
-  const selectedTrack = useMemo(
-    () => tracks.find((t) => t.nodeId === selectedNodeId) ?? null,
-    [tracks, selectedNodeId]
-  );
-
   const animatedNodeIds = useMemo(() => new Set(tracks.map((t) => t.nodeId)), [tracks]);
 
   // Combine 2D tracks + 3D Rig tracks for the bottom Timeline view
@@ -1085,8 +1362,27 @@ export default function App() {
     return [...tracks, ...convertedRigTracks];
   }, [tracks, rigTracks]);
 
+  const pair = stageMode === '2d' ? motionPair(parsedDoc.nodes, selectedNodeId) : null;
+  const motionNode = pair?.container ?? selectedNode;
+  const motionTrack = tracks.find((t) => t.nodeId === motionNode?.id) ?? null;
+
+  // En una pareja ambas filas existen siempre, aunque aún no tengan keyframes.
+  const timelineTracks: AnimationTrack[] = (() => {
+    if (stageMode === '3d') return combinedTimelineTracks.filter((t) => t.nodeId.startsWith('rig:'));
+    if (!pair) {
+      return selectedNode ? combinedTimelineTracks.filter((t) => !t.nodeId.startsWith('rig:')) : combinedTimelineTracks;
+    }
+    const empty = (nodeId: string, label: string): AnimationTrack => ({ nodeId, label, delay: 0, keyframes: [] });
+    const list = [...combinedTimelineTracks];
+    if (!list.some((t) => t.nodeId === pair.container.id)) {
+      list.push(empty(pair.container.id, `<${pair.container.tag}> ${pair.container.text.slice(0, 14) || pair.container.id}`));
+    }
+    if (!list.some((t) => t.nodeId === 'rig:__root__')) list.push(empty('rig:__root__', '📦 3D Objeto Raíz'));
+    return list;
+  })();
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-studio-bg text-slate-100 overflow-hidden">
+    <div className="h-full w-full flex flex-col bg-studio-bg text-slate-100 overflow-hidden">
       <TopBar
         framework={framework}
         uiLib={uiLib}
@@ -1104,6 +1400,7 @@ export default function App() {
         onOpenProjectModal={() => setProjectModalOpen(true)}
         onNewStandaloneView={() => loadStandaloneTemplate(framework, uiLib)}
         onSave={handleSave}
+        onSaveAs={handleSaveAs}
         onDiscard={handleDiscard}
         onOpenExportModal={() => setExportOpen(true)}
         onOpenMcpModal={() => setMcpModalOpen(true)}
@@ -1112,7 +1409,10 @@ export default function App() {
       <div className="flex-1 flex overflow-hidden">
         {stageMode === '2d' ? (
           <>
+            <Panel id="left" title="Capas" side="left" size={240} max={480}>
             <LeftSidebar
+              onAddIcon={handleAddIcon}
+              onCreateFile={handleCreateFile}
               nodes={parsedDoc.nodes}
               selectedNodeId={selectedNodeId}
               animatedNodeIds={animatedNodeIds}
@@ -1122,7 +1422,7 @@ export default function App() {
               onSelectNode={setSelectedNodeId}
               onDeleteNode={handleDeleteNode}
               onDuplicateNode={handleDuplicateNode}
-              onReorderNodes={handleReorderNodes}
+              onMoveNode={handleMoveNode}
               onMoveNodeOffset={handleMoveNodeOffset}
               onAddPaletteItem={(type, parentId) => handleAddPaletteItem(type, parentId)}
               onAddTrackForNode={ensureTrackForNode}
@@ -1136,12 +1436,15 @@ export default function App() {
               onOpenProjectFile={handleOpenProjectFile}
               onOpenProjectModal={() => setProjectModalOpen(true)}
             />
+            </Panel>
 
-            <main className="flex-1 flex overflow-hidden">
+            <main className="flex-1 min-w-0 flex overflow-hidden">
               {(layout === 'split' || layout === 'visual') && (
-                <LayoutContext.Provider value={{ project, activeFilePath, importModel }}>
+                <LayoutContext.Provider value={{ project, activeFilePath, importModel, openFile: handleOpenProjectFile }}>
                 <RealPreview version={savedCode}>
                 <ErrorBoundary key={activeFilePath ?? 'plantilla'}>
+                <ScrollContext.Provider value={{ nodes: parsedDoc.nodes, effects: scrollEffects, apply: applyScrollEffect }}>
+                <Rig3DContext.Provider value={{ rigTracks, time: currentTime, target: model3D && model3D.format !== 'demo-rig' ? modelPath(model3D.name) : null }}>
                 <VisualCanvas
                   nodes={parsedDoc.nodes}
                   selectedNodeId={selectedNodeId}
@@ -1155,18 +1458,21 @@ export default function App() {
                   onChangeCanvasTheme={setCanvasTheme}
                   onSelectNode={setSelectedNodeId}
                   onUpdateNode={handleUpdateNode}
+                  onMoveNode={handleMoveNode}
                   onDeleteNode={handleDeleteNode}
                   onDuplicateNode={handleDuplicateNode}
                   onUpsertKeyframe={handleUpsertKeyframe}
                   onExpandAnimation={handleExpandAnimation}
                   onDropPaletteItem={(type, parentId) => handleAddPaletteItem(type, parentId)}
                 />
+                </Rig3DContext.Provider>
+                </ScrollContext.Provider>
                 </ErrorBoundary>
                 </RealPreview>
                 </LayoutContext.Provider>
               )}
               {(layout === 'split' || layout === 'code') && (
-                <div className="flex-1 min-w-[290px] min-h-0 flex flex-col">
+                <CodeFrame split={layout === 'split'}>
                 <div className="flex-1 min-h-0 flex">
                 <CodeEditorPanel
                   code={draftCode}
@@ -1178,6 +1484,7 @@ export default function App() {
                 />
                 </div>
                 {!activeFilePath && (
+                  <Panel id="anim-code" title="CSS de animación" side="bottom" size={220} min={120}>
                   <AnimationCodePanel
                     tracks={tracks.filter((t) => !t.nodeId.startsWith('rig:'))}
                     duration={duration}
@@ -1188,24 +1495,38 @@ export default function App() {
                       setTracks((prev) => prev.map((t) => next.tracks.find((n) => n.nodeId === t.nodeId) ?? t));
                     }}
                   />
+                  </Panel>
                 )}
-                </div>
+                </CodeFrame>
               )}
             </main>
 
+            <Panel id="inspector" title="Propiedades" side="right" size={288} max={560}>
             <InspectorPanel
+              motion3d={{
+                rigTracks,
+                bones: model3D?.bones ?? [],
+                onUpsert: (target, isBone, values, time) => handleUpsertRigKeyframe(target, isBone, values, 'ease-out', time),
+                onDelete: (target, kfId) => handleDeleteKeyframe(`rig:${target}`, kfId),
+                onSeek: (t) => { setIsPlaying(false); setCurrentTime(t); },
+              }}
+              onTrackColor={handleTrackColor}
+              onApplyPreset={handleApplyPreset}
               node={selectedNode}
               uiLib={uiLib}
-              track={selectedTrack}
+              motionNode={pair ? pair.container : null}
+              track={motionTrack}
               currentTime={currentTime}
               selectedKeyframeId={selectedKeyframeId}
               onUpdateNode={handleUpdateNode}
               onUpsertKeyframe={handleUpsertKeyframe}
               onUpdateTrackDelay={handleUpdateTrackDelay}
             />
+            </Panel>
           </>
         ) : (
           <Viewport3D
+            onAddToProject={handleAddModelToProject}
             currentTime={currentTime}
             duration={duration}
             modelInfo={model3D}
@@ -1221,9 +1542,15 @@ export default function App() {
         )}
       </div>
 
+      <Panel id="timeline" title="Línea de tiempo" side="bottom" size={224} min={120}>
       <TimelinePanel
-        tracks={combinedTimelineTracks}
-        selectedNode={selectedNode}
+        tracks={timelineTracks}
+        nodes={stageMode === '3d' ? [] : parsedDoc.nodes}
+        effects={stageMode === '3d' ? [] : scrollEffects}
+        onTrackSpeed={handleTrackSpeed}
+        onEffectSpeed={(nodeId, speed) => saveScrollEffects(scrollEffects.map((e) => (e.nodeId === nodeId ? { ...e, speed } : e)))}
+        onRemoveEffect={(nodeId) => saveScrollEffects(scrollEffects.filter((e) => e.nodeId !== nodeId))}
+        selectedNode={stageMode === '3d' ? null : motionNode}
         selectedKeyframeId={selectedKeyframeId}
         currentTime={currentTime}
         duration={duration}
@@ -1240,7 +1567,7 @@ export default function App() {
           setCurrentTime(t);
         }}
         onChangeDuration={setDuration}
-        onAddTrackForSelected={() => selectedNode && ensureTrackForNode(selectedNode)}
+        onAddTrackForSelected={() => motionNode && ensureTrackForNode(motionNode)}
         onAddKeyframe={addKeyframeAt}
         onExtend={extendTo}
         onRemoveTrack={(nodeId) => {
@@ -1278,24 +1605,14 @@ export default function App() {
             handleMoveKeyframe(nodeId, kfId, newTime);
           }
         }}
-        onDeleteKeyframe={(nodeId, kfId) => {
-          if (nodeId.startsWith('rig:')) {
-            const target = nodeId.slice(4);
-            setRigTracks((prev) =>
-              prev.map((tr) =>
-                tr.targetName === target
-                  ? { ...tr, keyframes: tr.keyframes.filter((k) => k.id !== kfId) }
-                  : tr
-              )
-            );
-          } else {
-            handleDeleteKeyframe(nodeId, kfId);
-          }
-        }}
+        onDeleteKeyframe={handleDeleteKeyframe}
+        mode3d={stageMode === '3d'}
       />
+      </Panel>
 
       <ExportModal
         language={project?.language}
+        locked={!!activeFilePath}
         doc={parsedDoc}
         framework={framework}
         uiLib={uiLib}

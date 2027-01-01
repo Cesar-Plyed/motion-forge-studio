@@ -1,5 +1,7 @@
 import { createPortal } from 'react-dom';
 import { DepthModal } from './DepthModal';
+import { ToolbarSlot } from './RealPreview';
+import { MoreHorizontal } from 'lucide-react';
 import { MODEL_EXT } from '../services/models';
 import { ScrollEffectModal } from './ScrollEffectModal';
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -12,6 +14,7 @@ export const LayoutContext = createContext<{
   project: ProjectInfo | null;
   activeFilePath: string | null;
   importModel?: (file: File) => void;
+  openFile?: (relativePath: string) => void;
 }>({
   project: null, activeFilePath: null,
 });
@@ -38,7 +41,7 @@ const memory = { hidden: false, chosen: '' };
 
 export const LayoutFrame: React.FC<{ framework: FrameworkId; selected?: CanvasNode | null; children: React.ReactNode }> = ({ framework, selected, children }) => {
   const [scrolling, setScrolling] = useState<CanvasNode | null>(null);
-  const { project, activeFilePath, importModel } = useContext(LayoutContext);
+  const { project, activeFilePath, importModel, openFile } = useContext(LayoutContext);
   const fileInput = useRef<HTMLInputElement>(null);
   const [photo, setPhoto] = useState(false);
   const [notice, setNotice] = useState('');
@@ -72,6 +75,8 @@ export const LayoutFrame: React.FC<{ framework: FrameworkId; selected?: CanvasNo
   useEffect(() => { memory.hidden = hidden; memory.chosen = chosen; }, [hidden, chosen]);
   const [editing, setEditing] = useState(false);
   const [waiting, setWaiting] = useState<ActionId | null>(null);
+  const slot = useContext(ToolbarSlot);
+  const [menu, setMenu] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -108,52 +113,69 @@ export const LayoutFrame: React.FC<{ framework: FrameworkId; selected?: CanvasNo
   // Si el layout no conserva el hueco, se muestra la vista sola: nunca debe desaparecer.
   const hasSlot = (list: CanvasNode[]): boolean => list.some((n) => !!n.attrs['data-mf-slot'] || hasSlot(n.children));
   const nodes = !hidden && parsed && hasSlot(parsed) ? parsed : null;
+  const item = 'block w-full text-left px-3 py-1.5 rounded hover:bg-studio-elevated disabled:opacity-40 disabled:hover:bg-transparent';
   const btn = 'px-2 py-1 rounded border border-studio-border bg-studio-panel text-slate-200';
+  const run = (action: () => void) => () => { setMenu(false); action(); };
+  const pop = 'absolute right-0 top-full mt-1 z-50 w-64 p-1 rounded-lg border border-studio-border bg-studio-panel shadow-2xl text-xs text-slate-200';
 
-  return (
-    <div className="w-full flex flex-col items-center gap-3">
-      {/* El fondo del lienzo deselecciona al presionar: la barra y sus diálogos no deben llegar a él. */}
-      <div className="flex flex-col items-center gap-3" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <button className={btn} aria-pressed={!hidden} onClick={() => setHidden(!hidden)}>
-          {hidden ? 'Mostrar' : 'Ocultar'} layout ({comboFor('toggleLayout')})
-        </button>
-        {usable.length > 1 && (
-          <select aria-label="Layout" className={btn} value={layout?.path} onChange={(e) => setChosen(e.target.value)}>
-            {usable.map((l) => <option key={l.path}>{l.path}</option>)}
-          </select>
-        )}
-        {!layout && <span className="text-slate-500">Sin layout detectado</span>}
-        <button className={btn} aria-expanded={editing} onClick={() => setEditing(!editing)}>Atajos</button>
-        <button className={btn} onClick={() => setPhoto(true)}>Foto 3D</button>
-        <button className={btn} onClick={() => fileInput.current?.click()}>Importar 3D</button>
-        <input ref={fileInput} type="file" accept=".glb,.gltf,.fbx,.obj" className="hidden"
-          onChange={(e) => { receive(e.target.files?.[0]); e.target.value = ''; }} />
-        {notice && <span role="status" className="text-amber-300">{notice}</span>}
-        <button className={`${btn} disabled:opacity-40`} disabled={!selected} title="Selecciona un elemento" onClick={() => setScrolling(selected ?? null)}>
-          Efecto scroll
-        </button>
-      </div>
+  const toolbar = (
+    /* El fondo del lienzo deselecciona al presionar: el menú y sus diálogos no deben llegar a él. */
+    <div className="relative flex items-center gap-2 text-xs" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
+      {notice && <span role="status" className="text-amber-300">{notice}</span>}
+      <button className={btn} aria-label="Más herramientas" title="Más herramientas" aria-expanded={menu} onClick={() => { setMenu(!menu); setEditing(false); }}>
+        <MoreHorizontal className="w-4 h-4" />
+      </button>
+      <input ref={fileInput} type="file" accept=".glb,.gltf,.fbx,.obj" className="hidden"
+        onChange={(e) => { receive(e.target.files?.[0]); e.target.value = ''; }} />
+      {(menu || editing) && <div className="fixed inset-0 z-40" onClick={() => { setMenu(false); setEditing(false); setWaiting(null); }} />}
+      {menu && (
+        <div className={pop}>
+          <button className={item} onClick={run(() => setHidden(!hidden))}>
+            {hidden ? 'Mostrar' : 'Ocultar'} layout ({comboFor('toggleLayout')})
+          </button>
+          {usable.length > 1 && (
+            <select aria-label="Layout" className={`${btn} w-full`} value={layout?.path} onChange={(e) => setChosen(e.target.value)}>
+              {usable.map((l) => <option key={l.path}>{l.path}</option>)}
+            </select>
+          )}
+          {layout ? (
+            <button className={item} onClick={run(() => openFile?.(layout.path))}>Editar layout</button>
+          ) : (
+            <div className="px-3 py-1.5 text-slate-500">{activeFilePath && /layout|app\.component|\/App\./i.test(activeFilePath) ? 'Editando el layout' : 'Sin layout detectado'}</div>
+          )}
+          <button className={item} onClick={run(() => setEditing(true))}>Atajos</button>
+          <button className={item} onClick={run(() => setPhoto(true))}>Foto 3D</button>
+          <button className={item} onClick={run(() => fileInput.current?.click())}>Importar 3D</button>
+          <button className={item} disabled={!selected} title="Selecciona un elemento" onClick={run(() => setScrolling(selected ?? null))}>
+            Efecto scroll
+          </button>
+        </div>
+      )}
+      {editing && (
+        <div className={pop}>
+          {(Object.keys(ACTIONS) as ActionId[]).map((id) => (
+            <div key={id} className="flex items-center justify-between px-2 py-1">
+              <span>{ACTIONS[id].label}</span>
+              <button className={btn} onClick={() => setWaiting(id)}>{waiting === id ? 'Pulsa las teclas…' : comboFor(id)}</button>
+            </div>
+          ))}
+          <button className="underline px-2 py-1" onClick={() => { resetCombos(); setEditing(false); }}>Restablecer</button>
+        </div>
+      )}
       {scrolling && createPortal(
         <ScrollEffectModal node={scrolling} framework={framework} language={project?.language ?? 'js'} onClose={() => setScrolling(null)} />,
         document.body
       )}
       {photo && createPortal(<DepthModal language={project?.language ?? 'js'} onClose={() => setPhoto(false)} />, document.body)}
-      {editing && (
-        <div className="w-72 p-2 rounded-lg border border-studio-border bg-studio-panel text-xs text-slate-200">
-          {(Object.keys(ACTIONS) as ActionId[]).map((id) => (
-            <div key={id} className="flex items-center justify-between py-1">
-              <span>{ACTIONS[id].label}</span>
-              <button className={btn} onClick={() => setWaiting(id)}>{waiting === id ? 'Pulsa las teclas…' : comboFor(id)}</button>
-            </div>
-          ))}
-          <button className="underline mt-1" onClick={() => { resetCombos(); setEditing(false); }}>Restablecer</button>
-        </div>
-      )}
-      </div>
+    </div>
+  );
+
+  return (
+    <div className="w-full flex flex-col items-center gap-3">
+      {slot && createPortal(toolbar, slot)}
       {nodes ? (
-        <div className="w-full max-h-[50vh] overflow-auto" onClickCapture={(e) => e.preventDefault()}>{nodes.map((n) => draw(n, children))}</div>
-      ) : children}
+        <div className="w-full" onClickCapture={(e) => e.preventDefault()}>{nodes.map((n) => draw(n, children))}</div>
+      ) : <div className="w-full [&>*]:mx-auto">{children}</div>}
     </div>
   );
 };

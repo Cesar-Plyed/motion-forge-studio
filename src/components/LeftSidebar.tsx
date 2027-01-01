@@ -1,3 +1,4 @@
+import { ICONS, iconNode, svgFromText } from '../engine/icons';
 import React, { useState } from 'react';
 import {
   Layers,
@@ -23,7 +24,13 @@ import type { CanvasNode, ProjectInfo } from '../types/studio';
 import type { PaletteItemType } from '../engine/presets';
 import { ConfirmDialog, ContextMenu, type ContextMenuItem } from './ContextMenu';
 
+import { canDrop, describeDrop, dropPosition, moveNode, type DropTarget } from '../engine/moveNode';
+import { DropIndicator, type DropHint } from './DropIndicator';
+
+import { NewFileForm, type NewFileKind } from './NewFileForm';
+
 interface LeftSidebarProps {
+  onCreateFile: (kind: NewFileKind, name: string) => Promise<void>;
   nodes: CanvasNode[];
   selectedNodeId: string | null;
   animatedNodeIds: Set<string>;
@@ -33,13 +40,14 @@ interface LeftSidebarProps {
   onSelectNode: (id: string) => void;
   onDeleteNode: (id: string) => void;
   onDuplicateNode: (id: string) => void;
-  onReorderNodes: (dragId: string, targetId: string) => void;
+  onMoveNode: (dragId: string, target: DropTarget) => void;
   onMoveNodeOffset: (id: string, offset: -1 | 1) => void;
   onAddPaletteItem: (type: PaletteItemType, explicitParentId?: string | null) => void;
   onAddTrackForNode: (node: CanvasNode) => void;
   onFixKeyframeForNode: (node: CanvasNode) => void;
   onOpenProjectFile: (relativePath: string) => void;
   onOpenProjectModal: () => void;
+  onAddIcon: (icon: CanvasNode) => void;
 }
 
 const PALETTE_ITEMS: { type: PaletteItemType; label: string; desc: string; icon: React.ReactNode }[] = [
@@ -54,6 +62,7 @@ const PALETTE_ITEMS: { type: PaletteItemType; label: string; desc: string; icon:
 ];
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
+  onCreateFile,
   nodes,
   selectedNodeId,
   animatedNodeIds,
@@ -63,19 +72,35 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onSelectNode,
   onDeleteNode,
   onDuplicateNode,
-  onReorderNodes,
+  onMoveNode,
   onMoveNodeOffset,
   onAddPaletteItem,
   onAddTrackForNode,
   onFixKeyframeForNode,
   onOpenProjectFile,
   onOpenProjectModal,
+  onAddIcon,
 }) => {
   const [tab, setTab] = useState<'layers' | 'add' | 'files'>('layers');
+  const [svgText, setSvgText] = useState('');
   React.useEffect(() => {
     if (project) setTab('files');
   }, [project]);
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<DropHint | null>(null);
+
+  const rowDrop = (e: React.DragEvent, id: string): DropTarget | null => {
+    if (!draggedId) return null;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const canNest = canDrop(nodes, draggedId, { id, position: 'inside' });
+    const target = { id, position: dropPosition((e.clientY - rect.top) / rect.height, canNest) };
+    return canDrop(nodes, draggedId, target) ? target : null;
+  };
+
+  const endDrag = () => {
+    setDraggedId(null);
+    setDropHint(null);
+  };
 
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
@@ -196,14 +221,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               e.dataTransfer.setData('text/plain', node.id); // Firefox no inicia el arrastre sin datos
               setDraggedId(node.id);
             }}
-            onDragOver={(e) => e.preventDefault()}
+            onDragOver={(e) => {
+              const target = rowDrop(e, node.id);
+              if (!target) return setDropHint(null);
+              e.preventDefault();
+              setDropHint({
+                rect: e.currentTarget.getBoundingClientRect(),
+                position: target.position,
+                horizontal: false,
+                label: describeDrop(nodes, target),
+              });
+            }}
+            onDragLeave={() => setDropHint(null)}
+            onDragEnd={endDrag}
             onDrop={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              if (draggedId && draggedId !== node.id) {
-                onReorderNodes(draggedId, node.id);
-              }
-              setDraggedId(null);
+              const target = rowDrop(e, node.id);
+              if (draggedId && target) onMoveNode(draggedId, target);
+              endDrag();
             }}
             onClick={() => onSelectNode(node.id)}
             onContextMenu={(e) => openContextForNode(e, node)}
@@ -245,7 +281,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     });
 
   return (
-    <aside className="w-60 bg-studio-panel border-r border-studio-border flex flex-col shrink-0 select-none">
+    <aside className="w-full h-full bg-studio-panel border-r border-studio-border flex flex-col select-none">
       <div className="grid grid-cols-3 border-b border-studio-border text-[11px] font-medium">
         <button
           onClick={() => setTab('layers')}
@@ -311,6 +347,44 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <p className="text-[11px] text-slate-400 px-1">
               Haz clic o <strong>arrastra</strong> cualquier bloque directamente al lienzo.
             </p>
+            <div className="p-2 rounded-lg border border-studio-border bg-studio-bg space-y-1.5">
+              <div className="text-[11px] font-medium text-slate-300">Iconos animables</div>
+              <div className="grid grid-cols-4 gap-1">
+                {ICONS.map((icon) => (
+                  <button
+                    key={icon.id}
+                    title={icon.label}
+                    aria-label={`Agregar icono ${icon.label}`}
+                    onClick={() => onAddIcon(iconNode(icon.id))}
+                    className="h-9 flex items-center justify-center rounded bg-studio-panel hover:bg-studio-elevated text-indigo-300"
+                  >
+                    <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      {icon.paths.map((d) => <path key={d} d={d} />)}
+                    </svg>
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={2}
+                value={svgText}
+                onChange={(e) => setSvgText(e.target.value)}
+                placeholder="O pega aquí tu <svg>…</svg>"
+                className="w-full bg-studio-panel border border-studio-border rounded px-1.5 py-1 font-mono text-[10px] text-slate-200"
+              />
+              {svgText.trim() && (
+                <button
+                  className="w-full py-1 text-[11px] rounded border border-studio-border text-slate-300 hover:text-white"
+                  onClick={() => {
+                    const icon = svgFromText(svgText);
+                    if (!icon) return window.alert('Ese texto no contiene un <svg> válido.');
+                    onAddIcon(icon);
+                    setSvgText('');
+                  }}
+                >
+                  Agregar mi SVG
+                </button>
+              )}
+            </div>
             {PALETTE_ITEMS.map((item) => (
               <button
                 key={item.type}
@@ -352,6 +426,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               </div>
             ) : (
               <div>
+                <NewFileForm angular={project.detectedFramework === 'angular'} onCreate={onCreateFile} />
                 <div className="px-1.5 py-1 text-[10px] uppercase tracking-wider text-slate-400">
                   {project.projectName} ({project.files.length} vistas)
                 </div>
@@ -429,6 +504,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         }}
         onCancel={() => setPendingDeleteNode(null)}
       />
+      <DropIndicator hint={dropHint} />
     </aside>
   );
 };

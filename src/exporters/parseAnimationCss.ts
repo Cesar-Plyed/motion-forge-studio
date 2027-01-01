@@ -45,6 +45,8 @@ export function parseAnimationCss(css: string, tracks: AnimationTrack[]) {
           scale: num(/scale\(\s*([\d.]+)/, base.scale),
           rotate: num(/rotate\(\s*(-?[\d.]+)/, base.rotate),
           opacity: num(/opacity:\s*([\d.]+)/, base.opacity),
+          color: s[2].match(/(?<![-\w])color:\s*([^;}]+)/)?.[1].trim(),
+          background: s[2].match(/background-color:\s*([^;}]+)/)?.[1].trim(),
         },
       };
     });

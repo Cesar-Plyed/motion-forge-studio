@@ -8,6 +8,11 @@ import type {
   UiLibraryId,
 } from '../types/studio';
 import { UI_LIBRARIES } from '../adapters/uiLibraries';
+import { NumberField } from './NumberField';
+import { ColorPalette } from './ColorPalette';
+import { dedupeClasses, toggleClasses } from '../engine/classConflicts';
+import { toHex } from '../engine/color';
+import { ICON_ANIMATIONS } from '../engine/icons';
 import {
   DEFAULT_KEYFRAME_VALUES,
   EASING_PRESETS,
@@ -19,7 +24,12 @@ import {
   parsePx,
 } from '../engine/transformUtils';
 
+import { Model3DMotion, type Motion3DProps } from './Model3DMotion';
+
 interface InspectorPanelProps {
+  motion3d: Motion3DProps;
+  /** Contenedor a animar cuando la selección forma pareja con un modelo 3D. */
+  motionNode: CanvasNode | null;
   node: CanvasNode | null;
   uiLib: UiLibraryId;
   track: AnimationTrack | null;
@@ -28,7 +38,11 @@ interface InspectorPanelProps {
   onUpdateNode: (nodeId: string, updater: (n: CanvasNode) => CanvasNode) => void;
   onUpsertKeyframe: (node: CanvasNode, values: KeyframeValues, easing: EasingName) => void;
   onUpdateTrackDelay: (nodeId: string, delay: number) => void;
+  onTrackColor: (node: CanvasNode, key: 'color' | 'background', value: string | null) => void;
+  onApplyPreset: (node: CanvasNode, presetId: string) => void;
 }
+
+type NumericKey = 'x' | 'y' | 'scale' | 'rotate' | 'opacity';
 
 const EASING_OPTIONS: { id: EasingName; label: string }[] = [
   { id: 'linear', label: 'Linear' },
@@ -48,32 +62,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateNode,
   onUpsertKeyframe,
   onUpdateTrackDelay,
+  onTrackColor,
+  onApplyPreset,
+  motion3d,
+  motionNode,
 }) => {
   const [tab, setTab] = useState<'styles' | 'motion'>('styles');
   const libSpec = UI_LIBRARIES[uiLib];
 
   if (!node) {
     return (
-      <aside className="w-72 bg-studio-panel border-l border-studio-border p-4 text-xs text-slate-500 flex items-center justify-center text-center shrink-0">
+      <aside className="w-full h-full bg-studio-panel border-l border-studio-border p-4 text-xs text-slate-500 flex items-center justify-center text-center shrink-0">
         Selecciona un elemento en el lienzo o en el árbol de capas para inspeccionar sus estilos y animación.
       </aside>
     );
   }
 
-  const toggleClass = (cls: string) => {
-    onUpdateNode(node.id, (n) => {
-      const tokens = n.classes.trim().split(/\s+/).filter(Boolean);
-      const clsTokens = cls.trim().split(/\s+/);
-      const allPresent = clsTokens.every((t) => tokens.includes(t));
-      let next: string[];
-      if (allPresent) {
-        next = tokens.filter((t) => !clsTokens.includes(t));
-      } else {
-        next = [...tokens, ...clsTokens.filter((t) => !tokens.includes(t))];
-      }
-      return { ...n, classes: next.join(' ') };
-    });
-  };
+  const toggleClass = (cls: string) =>
+    onUpdateNode(node.id, (n) => ({ ...n, classes: toggleClasses(n.classes, cls) }));
 
   const layoutT = parseLayoutTransform(node.inlineStyle.transform);
   const widthVal = parsePx(node.inlineStyle.width);
@@ -110,7 +116,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     });
   };
 
-  const activeKf = track?.keyframes.find((k) => k.id === selectedKeyframeId);
+  const target = motionNode ?? node;
+
+  const activeKf = track?.keyframes.find(
+    (k) => k.id === selectedKeyframeId && Math.abs(k.time + (track.delay || 0) - currentTime) < 0.06
+  );
   const currentValues: KeyframeValues = activeKf
     ? activeKf.values
     : track
@@ -119,9 +129,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const currentEasing: EasingName = activeKf?.easing || 'ease-out';
   const bezier = EASING_PRESETS[currentEasing] || EASING_PRESETS['ease-out'];
 
-  const handleMotionVal = (key: keyof KeyframeValues, val: number) => {
+  const handleMotionVal = (key: NumericKey, val: number) => {
     const nextValues: KeyframeValues = { ...currentValues, [key]: val };
-    onUpsertKeyframe(node, nextValues, currentEasing);
+    onUpsertKeyframe(motionNode ?? node, nextValues, currentEasing);
   };
 
   const styleGroups: [string, string[]][] = [
@@ -135,7 +145,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   ];
 
   return (
-    <aside className="w-72 bg-studio-panel border-l border-studio-border flex flex-col shrink-0 select-none overflow-hidden">
+    <aside className="w-full h-full bg-studio-panel border-l border-studio-border flex flex-col select-none overflow-hidden">
       <div className="grid grid-cols-2 border-b border-studio-border text-xs font-medium">
         <button
           onClick={() => setTab('styles')}
@@ -183,55 +193,55 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="grid grid-cols-3 gap-1.5">
                 <label className="space-y-0.5">
                   <span className="text-[10px] text-slate-500">X (px)</span>
-                  <input
-                    type="number"
+                  <NumberField
+                    label="X"
                     value={Math.round(layoutT.x)}
-                    onChange={(e) => updateLayoutField({ x: Number(e.target.value) || 0 })}
-                    className="w-full bg-studio-panel border border-studio-border rounded px-1.5 py-1 font-mono text-[11px] text-white"
+                    onChange={(v) => updateLayoutField({ x: v ?? 0 })}
+                    className="w-full"
                   />
                 </label>
                 <label className="space-y-0.5">
                   <span className="text-[10px] text-slate-500">Y (px)</span>
-                  <input
-                    type="number"
+                  <NumberField
+                    label="Y"
                     value={Math.round(layoutT.y)}
-                    onChange={(e) => updateLayoutField({ y: Number(e.target.value) || 0 })}
-                    className="w-full bg-studio-panel border border-studio-border rounded px-1.5 py-1 font-mono text-[11px] text-white"
+                    onChange={(v) => updateLayoutField({ y: v ?? 0 })}
+                    className="w-full"
                   />
                 </label>
                 <label className="space-y-0.5">
                   <span className="text-[10px] text-slate-500">Rot (°)</span>
-                  <input
-                    type="number"
+                  <NumberField
+                    label="Rotación"
                     value={Math.round(layoutT.rotate)}
-                    onChange={(e) => updateLayoutField({ rotate: Number(e.target.value) || 0 })}
-                    className="w-full bg-studio-panel border border-studio-border rounded px-1.5 py-1 font-mono text-[11px] text-white"
+                    onChange={(v) => updateLayoutField({ rotate: v ?? 0 })}
+                    className="w-full"
                   />
                 </label>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 <label className="space-y-0.5">
                   <span className="text-[10px] text-slate-500">Ancho (px)</span>
-                  <input
-                    type="number"
+                  <NumberField
+                    label="Ancho"
+                    value={widthVal ?? null}
+                    onChange={(v) => updateLayoutField({ width: v === null ? '' : `${v}px` })}
+                    allowEmpty
+                    min={0}
                     placeholder="auto"
-                    value={widthVal ?? ''}
-                    onChange={(e) =>
-                      updateLayoutField({ width: e.target.value ? `${e.target.value}px` : '' })
-                    }
-                    className="w-full bg-studio-panel border border-studio-border rounded px-1.5 py-1 font-mono text-[11px] text-white"
+                    className="w-full"
                   />
                 </label>
                 <label className="space-y-0.5">
                   <span className="text-[10px] text-slate-500">Alto (px)</span>
-                  <input
-                    type="number"
+                  <NumberField
+                    label="Alto"
+                    value={heightVal ?? null}
+                    onChange={(v) => updateLayoutField({ height: v === null ? '' : `${v}px` })}
+                    allowEmpty
+                    min={0}
                     placeholder="auto"
-                    value={heightVal ?? ''}
-                    onChange={(e) =>
-                      updateLayoutField({ height: e.target.value ? `${e.target.value}px` : '' })
-                    }
-                    className="w-full bg-studio-panel border border-studio-border rounded px-1.5 py-1 font-mono text-[11px] text-white"
+                    className="w-full"
                   />
                 </label>
               </div>
@@ -257,10 +267,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 rows={3}
                 value={node.classes}
                 onChange={(e) => onUpdateNode(node.id, (n) => ({ ...n, classes: e.target.value }))}
+                onBlur={() => {
+                  const clean = dedupeClasses(node.classes);
+                  if (clean !== node.classes) onUpdateNode(node.id, (n) => ({ ...n, classes: clean }));
+                }}
                 className="w-full bg-studio-bg border border-studio-border rounded-md px-2.5 py-1.5 font-mono text-[11px] text-indigo-200 focus:outline-none focus:border-indigo-500"
               />
             </div>
 
+            <p className="text-[10px] text-slate-500">
+              Cada propiedad admite un solo valor: al elegir otro, reemplaza al anterior.
+            </p>
+            {(uiLib === 'tailwind' || uiLib === 'shadcn') && (
+              <ColorPalette classes={node.classes} onPick={toggleClass} />
+            )}
             {styleGroups.map(([groupLabel, options]) => (
               <div key={groupLabel} className="space-y-1.5">
                 <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
@@ -291,8 +311,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </>
         )}
 
-        {tab === 'motion' && (
+        {tab === 'motion' && (motionNode || !node.attrs['data-model3d']) && (
           <div className="space-y-4">
+            {motionNode && <h3 className="text-[11px] font-semibold text-amber-300">Contenedor &lt;{motionNode.tag}&gt;</h3>}
             <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
               Editando en <span className="font-mono font-bold">{currentTime.toFixed(2)}s</span>.
               También puedes activar <strong>Modo Animación</strong> en el lienzo y arrastrar directamente el elemento.
@@ -305,12 +326,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 ['Escala', 'scale', 0.1, 2.5, 0.05],
                 ['Rotación (°)', 'rotate', -360, 360, 1],
                 ['Opacidad', 'opacity', 0, 1, 0.05],
-              ] as [string, keyof KeyframeValues, number, number, number][]
+              ] as [string, NumericKey, number, number, number][]
             ).map(([label, key, min, max, step]) => (
               <div key={key} className="space-y-1">
                 <div className="flex justify-between text-[11px]">
                   <span className="text-slate-400">{label}</span>
-                  <span className="font-mono text-white">{currentValues[key]}</span>
+                  <NumberField
+                    key={`${target.id}-${key}`}
+                    label={label}
+                    value={Number(currentValues[key])}
+                    step={step}
+                    min={key === 'opacity' || key === 'scale' ? 0 : undefined}
+                    max={key === 'opacity' ? 1 : undefined}
+                    onChange={(v) => v !== null && handleMotionVal(key, v)}
+                    className="w-20 text-right"
+                  />
                 </div>
                 <input
                   type="range"
@@ -324,10 +354,62 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             ))}
 
+            <div className="space-y-2 p-2.5 rounded-lg bg-studio-bg border border-studio-border">
+              {(
+                [
+                  ['color', 'Color de texto / icono'],
+                  ['background', 'Color de fondo'],
+                ] as ['color' | 'background', string][]
+              ).map(([key, label]) => (
+                <div key={key} className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    aria-label={label}
+                    value={toHex(currentValues[key], key === 'color' ? '#6366f1' : '#ffffff')}
+                    onChange={(e) => onTrackColor(target, key, e.target.value)}
+                    className="h-6 w-8 shrink-0 cursor-pointer bg-transparent"
+                  />
+                  <span className="flex-1 text-[11px] text-slate-300">{label}</span>
+                  {currentValues[key] ? (
+                    <button onClick={() => onTrackColor(target, key, null)} className="text-[10px] text-slate-400 hover:text-rose-300">
+                      Quitar
+                    </button>
+                  ) : (
+                    <span className="text-[10px] text-slate-500">sin animar</span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-slate-400">
+                {target.tag === 'svg' ? 'Animaciones de icono' : 'Animaciones rápidas'} (reemplazan la pista)
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {ICON_ANIMATIONS.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => onApplyPreset(target, p.id)}
+                    className="px-2 py-1 rounded text-[10px] border border-studio-border bg-studio-bg text-slate-300 hover:text-white hover:border-amber-400"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="space-y-1">
               <div className="flex justify-between text-[11px]">
                 <span className="text-slate-400">Retraso de pista (Delay)</span>
-                <span className="font-mono text-white">{(track?.delay ?? 0).toFixed(2)}s</span>
+                <NumberField
+                  key={`${target.id}-delay`}
+                  label="Retraso en segundos"
+                  value={track?.delay ?? 0}
+                  step={0.05}
+                  min={0}
+                  onChange={(v) => v !== null && onUpdateTrackDelay(target.id, v)}
+                  className="w-20 text-right"
+                />
               </div>
               <input
                 type="range"
@@ -335,7 +417,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 max={3}
                 step={0.05}
                 value={track?.delay ?? 0}
-                onChange={(e) => onUpdateTrackDelay(node.id, parseFloat(e.target.value))}
+                onChange={(e) => onUpdateTrackDelay(target.id, parseFloat(e.target.value))}
                 className="w-full accent-indigo-500"
               />
             </div>
@@ -345,7 +427,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <select
                 value={currentEasing}
                 onChange={(e) =>
-                  onUpsertKeyframe(node, currentValues, e.target.value as EasingName)
+                  onUpsertKeyframe(target, currentValues, e.target.value as EasingName)
                 }
                 className="w-full bg-studio-bg border border-studio-border rounded-md px-2 py-1.5 text-xs text-slate-100"
               >
@@ -390,12 +472,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
 
             <button
-              onClick={() => onUpsertKeyframe(node, currentValues, currentEasing)}
+              onClick={() => onUpsertKeyframe(target, currentValues, currentEasing)}
               className="w-full py-2 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold flex items-center justify-center gap-1.5 transition"
             >
               <Diamond className="w-3.5 h-3.5" />
               <span>Fijar Keyframe en {currentTime.toFixed(2)}s</span>
             </button>
+          </div>
+        )}
+
+        {tab === 'motion' && (motionNode || node.attrs['data-model3d']) && (
+          <div className={motionNode ? 'space-y-3 border-t border-studio-border pt-3' : ''}>
+            {motionNode && <h3 className="text-[11px] font-semibold text-cyan-300">Elemento 3D</h3>}
+            <Model3DMotion {...motion3d} currentTime={currentTime} />
           </div>
         )}
       </div>

@@ -15,7 +15,7 @@ describe('exportación', () => {
   it('une marcado, animación y modelo en React', () => {
     const out = buildComponent(doc, 'react', 'tailwind', tracks, 2, true);
     expect(out).toContain('className="box"');
-    expect(out).toContain('style={{"width":"10px"}}');
+    expect(out).toContain('style={{ width: "10px" }}');
     expect(out).toContain('/models/robot.glb');
     expect(out).toContain('@keyframes');
     expect(out).not.toContain('blob:');

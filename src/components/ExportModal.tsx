@@ -1,3 +1,4 @@
+import { allowFramework } from '../services/frameworkGuard';
 import { peekModel } from '../services/models';
 import { toJs, type Language } from '../services/language';
 import React, { useState } from 'react';
@@ -20,6 +21,7 @@ interface ExportModalProps {
   framework: FrameworkId;
   uiLib: UiLibraryId;
   language?: Language;
+  locked?: boolean;
   tracks: AnimationTrack[];
   rigTracks: RigTrack[];
   modelInfo: ImportedModel3D | null;
@@ -34,6 +36,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   framework,
   uiLib,
   language = 'ts',
+  locked,
   tracks,
   rigTracks,
   modelInfo,
@@ -55,7 +58,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const react = engine === 'component' && framework === 'react';
   const ext = lang === 'js' ? rawExt.replace(/^ts/, 'js') : react ? 'tsx' : rawExt;
   const generated = engine === 'component'
-    ? buildComponent(doc, framework, uiLib, tracks, duration, loop)
+    ? buildComponent(doc, framework, uiLib, tracks, duration, loop, rigTracks)
     : generateAnimationExport(
     engine,
     tracks,
@@ -66,7 +69,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   );
   const outputCode = lang === 'js'
     ? toJs(generated)
-    : react && models.length
+    : react && generated.includes('<model-viewer')
       ? `${generated}\ndeclare module 'react' {\n  namespace JSX {\n    interface IntrinsicElements { 'model-viewer': any }\n  }\n}\n`
       : generated;
 
@@ -111,7 +114,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             {EXPORT_ENGINES.map((item) => (
               <button
                 key={item.id}
-                onClick={() => setEngine(item.id)}
+                onClick={() => {
+                  // Estas salidas solo sirven en React.
+                  const reactOnly = ['framer-motion', 'react-spring', 'threejs-tsx'].includes(item.id);
+                  if (locked && reactOnly && !allowFramework(framework, 'react')) return;
+                  setEngine(item.id);
+                }}
                 className={`w-full text-left px-3 py-2 rounded-lg text-xs transition border ${
                   engine === item.id
                     ? 'bg-indigo-600/25 border-indigo-500/50 text-white'

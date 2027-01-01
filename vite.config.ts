@@ -77,7 +77,7 @@ function localFsAndMcpPlugin(): Plugin {
               return sendJson(res, 200, data);
             }
             if (req.url === '/api/fs/write' && req.method === 'POST') {
-              const data = await writeLocalFile(String(body.filePath ?? ''), String(body.content ?? ''));
+              const data = await writeLocalFile(String(body.filePath ?? ''), String(body.content ?? ''), String(body.encoding ?? ''));
               return sendJson(res, 200, data);
             }
             return sendJson(res, 404, { error: 'Endpoint FS no encontrado' });

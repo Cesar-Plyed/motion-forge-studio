@@ -12,7 +12,8 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "vendor:tailwind": "node scripts/vendor-tailwind.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",

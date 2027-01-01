@@ -1,7 +1,8 @@
-import type { AnimationTrack, CanvasNode, ExportEngineId, FrameworkId, UiLibraryId } from '../types/studio';
+import type { RigTrack, AnimationTrack, CanvasNode, ExportEngineId, FrameworkId, UiLibraryId } from '../types/studio';
 import { serializeNodesToCode, type ParsedDocument } from '../engine/domParser';
 import { MUI_RUNTIME_CSS, SHADCN_RUNTIME_CSS } from '../adapters/uiLibraries';
 import { bezierToCss } from '../engine/animator';
+import { write3d } from './model3dBlock';
 
 export const modelNodes = (nodes: CanvasNode[]): CanvasNode[] =>
   nodes.flatMap((n) => [...(n.attrs['data-model3d'] ? [n] : []), ...modelNodes(n.children)]);
@@ -22,7 +23,7 @@ export function trackToCss(t: AnimationTrack, duration: number, loop: boolean, h
     const v = k[i].values;
     const next = k[i + 1];
     const ease = next ? ` animation-timing-function: ${bezierToCss(next.easing, next.bezier)};` : '';
-    return `  ${p}% { transform: translate(${v.x}px, ${v.y}px) scale(${v.scale}) rotate(${v.rotate}deg); opacity: ${v.opacity};${ease} }`;
+    return `  ${p}% { transform: translate(${v.x}px, ${v.y}px) scale(${v.scale}) rotate(${v.rotate}deg); opacity: ${v.opacity};${v.color ? ` color: ${v.color};` : ''}${v.background ? ` background-image: none; background-color: ${v.background};` : ''}${ease} }`;
   };
   const steps = k.map((kf, i) => step(pct(kf.time), i));
   if (holds && pct(k[0].time) > 0) steps.unshift(step(0, 0).replace(/ animation-timing-function:[^;]+;/, ''));
@@ -30,23 +31,12 @@ export function trackToCss(t: AnimationTrack, duration: number, loop: boolean, h
   return `@keyframes ${name} {\n${steps.join('\n')}\n}\n[data-mf-id="${t.nodeId}"] { animation: ${name} ${duration}s ${t.delay || 0}s ${loop ? 'infinite' : '1'} both; }`;
 }
 
-const styleToJsx = (code: string) =>
-  code.replace(/style="([^"]*)"/g, (_, css: string) => {
-    const obj = Object.fromEntries(
-      css.split(';').filter((d) => d.includes(':')).map((d) => {
-        const i = d.indexOf(':');
-        const key = d.slice(0, i).trim();
-        return [key.startsWith('--') ? key : key.replace(/-(\w)/g, (_m, c) => c.toUpperCase()), d.slice(i + 1).trim()];
-      })
-    );
-    return `style={${JSON.stringify(obj)}}`;
-  });
-
 export function buildComponent(
   doc: ParsedDocument, framework: FrameworkId, uiLib: UiLibraryId,
-  tracks: AnimationTrack[], duration: number, loop: boolean
+  tracks: AnimationTrack[], duration: number, loop: boolean, rigTracks: RigTrack[] = []
 ): string {
-  const markup = serializeNodesToCode(doc.nodes.map(toViewer), framework, { ...doc, wrapperBefore: '', wrapperAfter: '' });
+  // En React el 3D lo dibuja el mismo bloque que se guarda en el proyecto.
+  const markup = serializeNodesToCode(framework === 'react' ? doc.nodes : doc.nodes.map(toViewer), framework, { ...doc, wrapperBefore: '', wrapperAfter: '' });
   const has3d = modelNodes(doc.nodes).length > 0;
   const runtime = uiLib === 'mui' ? MUI_RUNTIME_CSS : uiLib === 'shadcn' ? SHADCN_RUNTIME_CSS : '';
   const css = [runtime.trim(), ...tracks.map((t) => trackToCss(t, Math.max(0.1, duration), loop))]
@@ -55,7 +45,8 @@ export function buildComponent(
   const style = `<style>\n${css}\n</style>`;
 
   if (framework === 'react') {
-    return `${has3d ? imp + '\n\n' : ''}const css = ${JSON.stringify(css)};\n\nexport default function MotionForgeComponent() {\n  return (\n    <>\n      <style>{css}</style>\n${styleToJsx(markup)}\n    </>\n  );\n}\n`;
+    const out = `const css = ${JSON.stringify(css)};\n\nexport default function MotionForgeComponent() {\n  return (\n    <>\n      <style>{css}</style>\n${markup}\n    </>\n  );\n}\n`;
+    return write3d(out, framework, doc.nodes, { rigTracks, duration, loop, target: null }, true);
   }
   if (framework === 'vue') {
     return `${has3d ? `<script setup>\n${imp}\n</script>\n\n` : ''}<template>\n${markup}\n</template>\n\n${style}\n`;
@@ -84,7 +75,7 @@ export function requiredLibs(
   };
   const list = [...ui[uiLib], ...(anim[engine as ExportEngineId] ?? [])];
   if (has3d && (engine === 'component' || engine === 'markup')) {
-    list.push('@google/model-viewer (solo GLB/GLTF; convierte FBX u OBJ a GLB)');
+    list.push(framework === 'react' ? 'three' : '@google/model-viewer (solo GLB/GLTF; convierte FBX u OBJ a GLB)');
     if (framework === 'vue') list.push('Vue: declara model-viewer en compilerOptions.isCustomElement');
     if (framework === 'angular') list.push('Angular: agrega CUSTOM_ELEMENTS_SCHEMA e importa @google/model-viewer');
   }

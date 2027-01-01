@@ -164,9 +164,9 @@ export async function readLocalFile(filePath) {
   return { filePath: resolved, content };
 }
 
-export async function writeLocalFile(filePath, content) {
+export async function writeLocalFile(filePath, content, encoding) {
   const resolved = path.resolve(String(filePath || ''));
   await fs.mkdir(path.dirname(resolved), { recursive: true });
-  await fs.writeFile(resolved, String(content ?? ''), 'utf-8');
+  await fs.writeFile(resolved, String(content ?? ''), encoding === 'base64' ? 'base64' : 'utf-8');
   return { ok: true, filePath: resolved, savedAt: new Date().toISOString() };
 }

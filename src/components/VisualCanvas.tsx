@@ -1,7 +1,10 @@
 import { findNodeById } from '../engine/domParser';
 import { LayoutFrame } from './LayoutFrame';
+import { SVG_TAGS, svgProps } from '../engine/icons';
 import React, { useEffect, useRef, useState } from 'react';
 import { Model3DView } from './Model3DView';
+import { Rig3DContext } from './Rig3DContext';
+import { ScrollContext } from './ScrollContext';
 import {
   Move,
   Sparkles,
@@ -50,7 +53,12 @@ import {
 import type { PaletteItemType } from '../engine/presets';
 import { ConfirmDialog, ContextMenu, type ContextMenuItem } from './ContextMenu';
 
+import { canDrop, describeDrop, dropPosition, moveNode, type DropTarget } from '../engine/moveNode';
+import { DropIndicator, type DropHint } from './DropIndicator';
+import { BrowserFrame } from './BrowserFrame';
+
 interface VisualCanvasProps {
+  onMoveNode: (dragId: string, target: DropTarget) => void;
   nodes: CanvasNode[];
   selectedNodeId: string | null;
   uiLib: UiLibraryId;
@@ -141,7 +149,10 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
   onUpsertKeyframe,
   onExpandAnimation,
   onDropPaletteItem,
+  onMoveNode,
 }) => {
+  const rig = React.useContext(Rig3DContext);
+  const { effects: scrollEffects } = React.useContext(ScrollContext);
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [hudText, setHudText] = useState<string | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
@@ -151,6 +162,37 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
   );
   const [pendingDeleteNode, setPendingDeleteNode] = useState<CanvasNode | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const toParentRef = useRef((x: number, y: number) => ({ x, y }));
+  const [dropHint, setDropHint] = useState<DropHint | null>(null);
+
+  /** Destino bajo el puntero al arrastrar una capa, ignorando la capa arrastrada. */
+  const findDrop = (x: number, y: number, dragId: string): { target: DropTarget; hint: DropHint } | null => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    const own = stage.querySelector(`[data-mf-drop="${CSS.escape(dragId)}"]`);
+    const el = stage.ownerDocument
+      .elementsFromPoint(x, y)
+      .map((e) => e.closest<HTMLElement>('[data-mf-drop]'))
+      .find((e) => e && stage.contains(e) && !own?.contains(e));
+    if (!el) return null;
+
+    const id = el.dataset.mfDrop!;
+    const rect = el.getBoundingClientRect();
+    const layout = el.parentElement ? getComputedStyle(el.parentElement) : null;
+    const horizontal = !!layout && /flex/.test(layout.display) && layout.flexDirection.startsWith('row');
+    const offset = horizontal ? x - rect.left : y - rect.top;
+    const size = horizontal ? rect.width : rect.height;
+
+    let position = dropPosition(offset / Math.max(1, size), canDrop(nodes, dragId, { id, position: 'inside' }));
+    // Sobre un contenedor propio se sigue moviendo libre; solo sus bordes sacan la capa fuera.
+    if (own && el.contains(own)) {
+      if (offset > 6 && size - offset > 6) return null;
+      position = offset <= 6 ? 'before' : 'after';
+    }
+    const target = { id, position };
+    if (!canDrop(nodes, dragId, target)) return null;
+    return { target, hint: { rect, position, horizontal, label: describeDrop(nodes, target) } };
+  };
   const hudTimerRef = useRef<number | null>(null);
 
   const flashHud = (msg: string, ms = 2200) => {
@@ -203,6 +245,7 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
   };
 
   const handleElementMouseDown = (e: React.MouseEvent, node: CanvasNode) => {
+    const win = (e.view ?? window) as unknown as Window;
     // Middle click (button === 1): expand animation adding a final keyframe node
     if (e.button === 1) {
       e.preventDefault();
@@ -238,21 +281,28 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
 
       const onUp = () => {
         setHudText(null);
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+        win.removeEventListener('mousemove', onMove);
+        win.removeEventListener('mouseup', onUp);
       };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+      win.addEventListener('mousemove', onMove);
+      win.addEventListener('mouseup', onUp);
       return;
     }
 
     const initialTransform = parseLayoutTransform(node.inlineStyle.transform);
+
+    let drop: DropTarget | null = null;
 
     const onMove = (ev: MouseEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
       if (!moved && Math.hypot(dx, dy) < 3) return;
       moved = true;
+
+      // Con Alt se mueve libremente sin cambiar de capa.
+      const found = ev.altKey ? null : findDrop(ev.clientX, ev.clientY, node.id);
+      drop = found?.target ?? null;
+      setDropHint(found?.hint ?? null);
 
       const nextX = snapValue(initialTransform.x + dx, 8, snapToGrid);
       const nextY = snapValue(initialTransform.y + dy, 8, snapToGrid);
@@ -273,12 +323,14 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
 
     const onUp = () => {
       setHudText(null);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      win.removeEventListener('mousemove', onMove);
+      win.removeEventListener('mouseup', onUp);
+      setDropHint(null);
+      if (drop) onMoveNode(node.id, drop);
     };
 
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    win.addEventListener('mousemove', onMove);
+    win.addEventListener('mouseup', onUp);
   };
 
   const startResize = (
@@ -286,6 +338,7 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
     node: CanvasNode,
     handle: ResizeHandle
   ) => {
+    const win = (e.view ?? window) as unknown as Window;
     e.stopPropagation();
     e.preventDefault();
 
@@ -314,11 +367,11 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
       };
       const onUp = () => {
         setHudText(null);
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+        win.removeEventListener('mousemove', onMove);
+        win.removeEventListener('mouseup', onUp);
       };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+      win.addEventListener('mousemove', onMove);
+      win.addEventListener('mouseup', onUp);
       return;
     }
 
@@ -369,14 +422,15 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
 
     const onUp = () => {
       setHudText(null);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      win.removeEventListener('mousemove', onMove);
+      win.removeEventListener('mouseup', onUp);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    win.addEventListener('mousemove', onMove);
+    win.addEventListener('mouseup', onUp);
   };
 
   const startRotate = (e: React.MouseEvent, node: CanvasNode) => {
+    const win = (e.view ?? window) as unknown as Window;
     e.stopPropagation();
     e.preventDefault();
 
@@ -403,11 +457,11 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
       };
       const onUp = () => {
         setHudText(null);
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+        win.removeEventListener('mousemove', onMove);
+        win.removeEventListener('mouseup', onUp);
       };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+      win.addEventListener('mousemove', onMove);
+      win.addEventListener('mouseup', onUp);
       return;
     }
 
@@ -433,11 +487,11 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
 
     const onUp = () => {
       setHudText(null);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      win.removeEventListener('mousemove', onMove);
+      win.removeEventListener('mouseup', onUp);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    win.addEventListener('mousemove', onMove);
+    win.addEventListener('mouseup', onUp);
   };
 
   const resetNodeTransform = (nodeId: string) => {
@@ -475,7 +529,7 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
     if (node) {
       onSelectNode(node.id);
     }
-    setCtxMenu({ x: e.clientX, y: e.clientY, node });
+    setCtxMenu({ ...toParentRef.current(e.clientX, e.clientY), node });
   };
 
   const buildCanvasMenuItems = (): ContextMenuItem[] => {
@@ -515,7 +569,7 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
         },
         {
           id: 'canvas-toggle-theme',
-          label: canvasTheme === 'dark' ? 'Cambiar lienzo a Tema Claro' : 'Cambiar lienzo a Tema Oscuro',
+          label: canvasTheme === 'dark' ? 'Emular tema claro' : 'Emular tema oscuro',
           icon: canvasTheme === 'dark' ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4 text-indigo-300" />,
           onClick: () => onChangeCanvasTheme(canvasTheme === 'dark' ? 'light' : 'dark'),
         },
@@ -691,11 +745,14 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
 
     let finalTransform = inlineReactStyle.transform || '';
     let animOpacity: number | undefined;
+    const animPaint: React.CSSProperties = {};
     if (track) {
       const vals = evaluateTrackAtTime(track, currentTime);
       const animT = valuesToCssTransform(vals);
       finalTransform = finalTransform ? `${finalTransform} ${animT}` : animT;
       animOpacity = vals.opacity;
+      if (vals.color) animPaint.color = vals.color;
+      if (vals.background) Object.assign(animPaint, { backgroundImage: 'none', backgroundColor: vals.background });
     }
 
     const accentColor = dragMode === 'motion' ? '#f59e0b' : '#6366f1';
@@ -707,6 +764,7 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
         <div
           key={node.id}
           data-mf-id={node.id}
+          data-mf-drop={node.id}
           onMouseDown={(e) => {
             e.stopPropagation();
             if (e.button === 0) onSelectNode(node.id);
@@ -732,9 +790,12 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
 
     const combinedStyle: React.CSSProperties = {
       ...inlineReactStyle,
+      ...animPaint,
       transform: finalTransform || undefined,
       opacity: animOpacity !== undefined ? animOpacity : inlineReactStyle.opacity,
       willChange: track ? 'transform, opacity' : undefined,
+      // Sin transiciones CSS: el color del lienzo debe coincidir con el cabezal.
+      transition: track ? 'none' : undefined,
       outline: isDropOver
         ? '2px dashed #10b981'
         : isSelected
@@ -748,10 +809,37 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
 
     const Tag = (DOCUMENT_TAGS.has(node.tag) || !/^[a-z][a-z0-9._:-]*$/i.test(node.tag) ? 'div' : node.tag) as React.ElementType;
 
+    if (node.tag === 'svg') {
+      const shape = (c: CanvasNode): React.ReactNode =>
+        SVG_TAGS.has(c.tag)
+          ? React.createElement(c.tag, { key: c.id, className: c.classes || undefined, ...svgProps(c.attrs) }, ...c.children.map(shape))
+          : null;
+      return (
+        <span
+          key={node.id}
+          data-mf-drop={node.id}
+          onMouseDown={(e) => handleElementMouseDown(e, node)}
+          onContextMenu={(e) => openCanvasContextMenu(e, node)}
+          style={{ position: 'relative', display: 'inline-block', width: 'fit-content', lineHeight: 0, cursor: 'move', transform: finalTransform || undefined, opacity: combinedStyle.opacity, outline: combinedStyle.outline, outlineOffset: combinedStyle.outlineOffset }}
+        >
+          {isSelected && renderHandles(node)}
+          <svg
+            data-mf-id={node.id}
+            className={node.classes}
+            {...svgProps(node.attrs)}
+            style={{ ...inlineReactStyle, transform: undefined, ...animPaint, transition: track ? 'none' : undefined }}
+          >
+            {node.children.map(shape)}
+          </svg>
+        </span>
+      );
+    }
+
     if (VOID_TAGS.has(node.tag)) {
       return (
         <div
           key={node.id}
+          data-mf-drop={node.id}
           onMouseDown={(e) => handleElementMouseDown(e, node)}
           onAuxClick={(e) => {
             if (e.button === 1) e.preventDefault();
@@ -764,6 +852,7 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
             outlineOffset: isSelected ? '2px' : undefined,
             transform: finalTransform || undefined,
             opacity: animOpacity,
+            ...animPaint,
             width: inlineReactStyle.width,
           }}
         >
@@ -789,6 +878,7 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
         <Tag
           key={node.id}
           data-mf-id={node.id}
+          data-mf-drop={node.id}
           className={node.classes}
           style={combinedStyle}
           defaultValue={node.text}
@@ -802,6 +892,7 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
       <Tag
         key={node.id}
         data-mf-id={node.id}
+        data-mf-drop={node.id}
         className={node.classes}
         style={combinedStyle}
         onMouseDown={(e: React.MouseEvent) => handleElementMouseDown(e, node)}
@@ -839,7 +930,13 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
           />
         ) : (
           node.attrs['data-model3d'] ? (
-            <Model3DView url={node.attrs['data-model3d']} format={node.attrs['data-format']} />
+            <Model3DView
+              url={node.attrs['data-model3d']}
+              format={node.attrs['data-format']}
+              rigTracks={!rig.target || rig.target === node.attrs['data-model3d'] ? rig.rigTracks : undefined}
+              time={rig.time}
+              spin={scrollEffects.filter((e) => e.nodeId === node.id).map((e) => ({ axis: e.axis ?? 'y', degrees: 360 * (e.turns ?? 1) * e.speed }))[0]}
+            />
           ) : (
             node.text || null
           )
@@ -850,12 +947,8 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
     );
   };
 
-  const isLightStage = canvasTheme === 'light';
-
   return (
     <div className="flex-1 flex flex-col bg-[#0a0c10] overflow-hidden relative">
-      {uiLib === 'mui' && <style>{MUI_RUNTIME_CSS}</style>}
-      {uiLib === 'shadcn' && <style>{SHADCN_RUNTIME_CSS}</style>}
 
       <div className="h-9 px-3 bg-studio-panel/90 border-b border-studio-border flex items-center justify-between gap-2 text-[11px] text-slate-300 shrink-0 select-none">
         <div className="flex items-center gap-2">
@@ -910,15 +1003,6 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
             Snap 8px
           </button>
 
-          <button
-            onClick={() => onChangeCanvasTheme(isLightStage ? 'dark' : 'light')}
-            className="px-2 py-0.5 rounded text-[10px] bg-studio-bg border border-studio-border text-slate-300 hover:text-white flex items-center gap-1 transition"
-            title="Alternar tema Claro/Oscuro del lienzo"
-          >
-            {isLightStage ? <Sun className="w-3 h-3 text-amber-400" /> : <Moon className="w-3 h-3 text-indigo-300" />}
-            <span>{isLightStage ? 'Claro' : 'Oscuro'}</span>
-          </button>
-
           {selectedNodeId && (
             <button
               onClick={() => resetNodeTransform(selectedNodeId)}
@@ -936,14 +1020,23 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
       </div>
 
       {hudText && (
-        <div className="absolute top-12 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1 rounded-full bg-slate-900/95 border border-indigo-500/60 text-xs font-mono text-white shadow-xl pointer-events-none">
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1 rounded-full bg-slate-900/95 border border-indigo-500/60 text-xs font-mono text-white shadow-xl pointer-events-none">
           {hudText}
         </div>
       )}
 
+      <BrowserFrame theme={canvasTheme} onChangeTheme={onChangeCanvasTheme} tailwind={uiLib === 'tailwind'}>
+        {(toParent) => {
+          toParentRef.current = toParent;
+          return (
+          <>
+      {uiLib === 'mui' && <style>{MUI_RUNTIME_CSS}</style>}
+      {uiLib === 'shadcn' && <style>{SHADCN_RUNTIME_CSS}</style>}
+      <DropIndicator hint={dropHint} container={stageRef.current?.ownerDocument.body} />
       <div
         ref={stageRef}
         data-theme={canvasTheme}
+        onDragEnd={() => setDropTargetId(null)}
         onMouseDown={(e) => {
           if (e.button === 0) {
             setEditingTextId(null);
@@ -954,17 +1047,9 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
         onDragOver={(e) => handleStageDragOver(e, null)}
         onDragLeave={() => setDropTargetId(null)}
         onDrop={(e) => handleStageDrop(e, null)}
-        className={`mf-canvas-stage flex-1 overflow-auto p-12 flex items-center justify-center transition-colors ${
-          isLightStage ? 'mf-theme-light bg-[#f1f5f9]' : 'mf-theme-dark bg-[#0a0c10]'
-        }`}
-        style={{
-          backgroundImage: isLightStage
-            ? 'radial-gradient(#cbd5e1 1px, transparent 1px)'
-            : 'radial-gradient(#242c3d 1px, transparent 1px)',
-          backgroundSize: '16px 16px',
-        }}
+        className={`mf-canvas-stage mf-theme-${canvasTheme} min-h-screen`}
       >
-        <div className="min-w-[320px] max-w-4xl w-full flex flex-col items-center justify-center gap-4">
+        <div>
           <LayoutFrame framework={framework} selected={selectedNodeId ? findNodeById(nodes, selectedNodeId) : null}>
           {nodes.length === 0 ? (
             <div className="text-slate-500 text-sm border border-dashed border-slate-600 rounded-xl p-10 text-center">
@@ -979,6 +1064,11 @@ export const VisualCanvas: React.FC<VisualCanvasProps> = ({
           </LayoutFrame>
         </div>
       </div>
+
+          </>
+          );
+        }}
+      </BrowserFrame>
 
       {ctxMenu && (
         <ContextMenu
